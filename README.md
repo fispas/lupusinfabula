@@ -39,8 +39,8 @@ npx wrangler login
 npm run deploy
 ```
 
-Wrangler stampa l'indirizzo, tipo `https://lupus-in-fabula.<tuo-sottodominio>.workers.dev`.
-Per un dominio tuo: Cloudflare → Workers → lupus-in-fabula → Settings → Domains & Routes.
+Wrangler stampa l'indirizzo, tipo `https://lupusinfabula.<tuo-sottodominio>.workers.dev`.
+Per un dominio tuo: Cloudflare → Workers → lupusinfabula → Settings → Domains & Routes.
 
 In locale: `npm run dev` e apri `http://localhost:8787`. Test: `npm test`.
 

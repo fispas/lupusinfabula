@@ -1,6 +1,6 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "lupus-in-fabula",
+  "name": "lupusinfabula",
   "main": "src/server/worker.js",
   "compatibility_date": "2025-11-01",
   "assets": {
