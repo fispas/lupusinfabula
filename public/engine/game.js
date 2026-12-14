@@ -426,7 +426,7 @@ function immediateEffect(s, p, key, t, jailed) {
       break;
     case 'medium':
       if (jailed) note(p, 'Stanotte gli spiriti tacciono.', g);
-      else note(p, `${t.name} ${t.everPack ? 'ERA UN LUPO.' : 'non era un lupo.'}`, g);
+      else note(p, `${t.name} ${t.everPack ? 'ERA UN LUPO.' : 'non era un lupo.'}${t.deathCause === 'prostituta_lupo' ? ' È morta per aver protetto un lupo.' : ''}`, g);
       log(s, `Medium ${p.name} interroga ${t.name}`);
       break;
     case 'copiatore':
@@ -507,6 +507,11 @@ function resolveNight(s) {
   const angel = choiceOf(s, 'angelo');
   const protectedByPros = (id) => prosOk && pros.target === id;
 
+  // regola: la Prostituta che protegge un lupo muore; all'alba si annuncia "per cause ignote"
+  if (pros && P(s, pros.target)?.pack) {
+    kill(pros.actor.id, 'prostituta_lupo');
+    log(s, `La Prostituta ${pros.actor.name} protegge un lupo e muore per cause ignote`);
+  }
   if (guard) {
     const t = P(s, guard.target);
     if (t.pack) { kill(guard.actor.id, 'guardia_lupo'); log(s, `La Guardia ${guard.actor.name} protegge un lupo e muore`); }
@@ -634,7 +639,9 @@ function dawn(s) {
   if (died.length === 0) cue(s, 'alba_nessuno');
   else cue(s, died.length === 1 ? 'alba_morto' : 'alba_morti', { nomi: names(died), n_morti: String(died.length) });
   const result = checkWin(s);
-  s.phase = { type: 'dawn', endsAt: s.now + T.dawn * 1000, died: died.map((p) => p.id), next: result ? 'end' : 'day' };
+  const unknown = died.filter((p) => p.deathCause === 'prostituta_lupo').map((p) => p.id);
+  if (unknown.length) cue(s, 'cause_ignote');
+  s.phase = { type: 'dawn', endsAt: s.now + T.dawn * 1000, died: died.map((p) => p.id), unknown, next: result ? 'end' : 'day' };
   if (result) g.result = result;
 }
 
@@ -882,6 +889,7 @@ export function viewFor(s, pid) {
     }
     case 'dawn':
       P2.died = ph.died;
+      P2.unknown = ph.unknown || [];
       break;
     case 'discussion':
       P2.readyCount = alive(s).filter((p) => ph.ready[p.id]).length; P2.aliveCount = alive(s).length;

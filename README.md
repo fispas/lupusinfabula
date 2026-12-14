@@ -112,6 +112,9 @@ Nella seconda votano i vivi non sospettati. **Parità: sorteggio.** Voti palesi 
 **Ruoli aggiunti** (non presenti nel PDF): Indemoniato (sta con i lupi senza conoscerli, il Veggente lo vede umano),
 Massoni (si riconoscono la prima notte), Sindaco (voto doppio nel ballottaggio).
 
+**Regola della Prostituta**: se di notte protegge un lupo muore; all'alba la sua morte è annunciata "per cause ignote"
+e solo il Medium, interrogandola, scopre che è morta per aver protetto un lupo.
+
 **Interpretazioni** ⚑
 - Prigioniero del Carceriere: non può essere ucciso di notte e la sua azione notturna non ha effetto, senza che lo sappia.
   Il Veggente in cella riceve "visione offuscata".

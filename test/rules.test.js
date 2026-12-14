@@ -284,3 +284,28 @@ test('assassino fermato dalla guardia', () => {
   toDawn(s);
   assert.ok(t.alive);
 });
+
+test('prostituta che protegge un lupo muore per cause ignote; il medium lo scopre', () => {
+  const s = setup(['lupo', 'lupo', 'veggente', 'prostituta', 'medium', 'contadino', 'contadino', 'contadino']);
+  const pr = R(s, 'prostituta'); const me = R(s, 'medium');
+  advanceTo(s, atStep('lupi'));
+  for (const id of s.phase.steps[s.phase.idx].actors) night(s, id, { pass: true });
+  advanceTo(s, atStep('prostituta'));
+  night(s, pr.id, { target: R(s, 'lupo').id });
+  toDawn(s);
+  assert.ok(!pr.alive);
+  assert.deepEqual(s.phase.unknown, [pr.id]);
+  assert.ok(s.cues.some((c) => c.key === 'cause_ignote'));
+  const v = viewFor(s, R(s, 'contadino').id);
+  assert.deepEqual(v.phase.unknown, [pr.id]);
+  // giorno: brucia un contadino, poi la notte il medium interroga la prostituta
+  const cont = s.players.find((p) => p.role === 'contadino');
+  for (const ph of ['vote1', 'vote2']) {
+    toVote(s, ph);
+    for (const id of s.phase.eligible) act(s, id, { type: 'vote', target: id === cont.id ? s.phase.eligible.find((x) => x !== id && (ph === 'vote1' || s.phase.nominees.includes(x))) || cont.id : cont.id });
+  }
+  advanceTo(s, atStep('medium'));
+  if (!me.alive) return;
+  night(s, me.id, { target: pr.id });
+  assert.match(me.notes.at(-1).text, /protetto un lupo/);
+});

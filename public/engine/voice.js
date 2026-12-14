@@ -73,6 +73,10 @@ export const LINES = {
     'Il sole sorge su Tabula. Aprite tutti gli occhi. Stanotte {nomi} non si è svegliato.',
     'È l\'alba, e il villaggio piange. Stanotte abbiamo perso {nomi}.',
   ],
+  cause_ignote: [
+    'Una di queste morti resta avvolta nel mistero. Cause ignote.',
+    'Su una di queste morti nessuno sa dire nulla. Cause ignote.',
+  ],
   dibattito: [
     'Ora parlate. Chi di voi nasconde il lupo?',
     'Discutete, abitanti di Tabula. Accusate, difendetevi, ragionate.',

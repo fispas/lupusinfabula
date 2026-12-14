@@ -13,7 +13,7 @@ export const ROLES = {
   },
   prostituta: {
     name: 'Prostituta', team: 'villaggio',
-    desc: 'Ogni notte sceglie un giocatore (anche sé stessa): se i lupi lo attaccano, si salva. Se resta sola con i lupi la protezione decade.',
+    desc: 'Ogni notte sceglie un giocatore (anche sé stessa): se i lupi lo attaccano, si salva. Se protegge un lupo muore per cause ignote. Se resta sola con i lupi la protezione decade.',
   },
   medium: {
     name: 'Medium', team: 'villaggio',

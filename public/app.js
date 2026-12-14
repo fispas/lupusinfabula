@@ -460,7 +460,7 @@ function dawnView() {
   const d = st.v.phase.died || [];
   return `<div class="big-center"><svg class="moon" viewBox="0 0 100 100" aria-hidden="true"><circle cx="50" cy="62" r="26" fill="#FFD68A"/><path d="M10 62 H90" stroke="#E8B4A0" stroke-width="3"/><path d="M50 20 v10 M24 32 l6 6 M76 32 l-6 6" stroke="#FFD68A" stroke-width="4" stroke-linecap="round"/></svg>
     <h2>${d.length ? (d.length === 1 ? 'Stanotte è morto' : 'Stanotte sono morti') : 'Stanotte nessuno è morto'}</h2>
-    ${d.length ? `<div class="players" style="max-width:360px;margin:14px auto">${d.map((id) => `<div class="pl dead">${av(P(id))}<span class="nm">${nameOf(id)}</span></div>`).join('')}</div>` : '<p class="muted">Il villaggio tira un sospiro di sollievo.</p>'}
+    ${d.length ? `<div class="players" style="max-width:360px;margin:14px auto">${d.map((id) => `<div class="pl dead">${av(P(id))}<span class="nm">${nameOf(id)}</span>${(st.v.phase.unknown || []).includes(id) ? '<span class="votes">per cause ignote</span>' : ''}</div>`).join('')}</div>` : '<p class="muted">Il villaggio tira un sospiro di sollievo.</p>'}
     ${st.v.me && !st.v.me.alive && d.includes(st.v.you) ? '<p><b>Sei tu.</b> Da ora resti in silenzio: non puoi parlare né mostrare la carta.</p>' : ''}</div>`;
 }
 
