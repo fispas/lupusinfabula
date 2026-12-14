@@ -269,10 +269,12 @@ function actReady(s, p) {
 }
 
 // ---------- notte ----------
+// Ordine del regolamento: Lupi, Veggente, Medium, Prostituta; prima dei lupi chi ha priorità
+// (Copiatore/Mitomane, Lupo bastonato), poi le altre carte speciali. Tutto si risolve all'alba.
 const STEP_ORDER = [
-  'duchi', 'massoni', 'amanti', 'copiatore', 'bastonato', 'carceriere', 'prostituta', 'guardia', 'angelo',
-  'lupi', 'assassino', 'cacciatore', 'veggente', 'medium', 'gufo', 'avvocato', 'censuratore',
-  'zombie', 'scrutatore',
+  'duchi', 'massoni', 'amanti', 'copiatore', 'bastonato', 'carceriere',
+  'lupi', 'veggente', 'medium', 'prostituta', 'guardia', 'angelo', 'assassino', 'cacciatore',
+  'gufo', 'avvocato', 'censuratore', 'zombie', 'scrutatore',
 ];
 
 function stepEnabled(s, key) {
@@ -553,7 +555,8 @@ function resolveNight(s) {
     const c = choiceOf(s, key);
     if (!c) continue;
     const t = P(s, c.target);
-    if (isJailed(s, t.id) || protectedByPros(t.id)) log(s, `${ROLES[key].name} ${c.actor.name} colpisce ${t.name}, che si salva`);
+    // "in caso di protezione (es. Prostituta) il giocatore sopravvive": vale anche la Guardia e la cella
+    if (isJailed(s, t.id) || protectedByPros(t.id) || (guard && guard.target === t.id)) log(s, `${ROLES[key].name} ${c.actor.name} colpisce ${t.name}, che si salva`);
     else { kill(t.id, key); log(s, `${ROLES[key].name} ${c.actor.name} uccide ${t.name}`); }
   }
 

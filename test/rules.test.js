@@ -24,18 +24,18 @@ const others = (s, ...ex) => s.players.filter((p) => p.alive && !ex.includes(p.r
 
 test('prostituta salva la vittima dei lupi', () => {
   const s = setup(['lupo', 'lupo', 'veggente', 'prostituta', 'medium', 'contadino']);
+  wolvesKill(s, R(s, 'contadino').id);
   advanceTo(s, atStep('prostituta'));
   night(s, R(s, 'prostituta').id, { target: R(s, 'contadino').id });
-  wolvesKill(s, R(s, 'contadino').id);
   toDawn(s);
   assert.equal(s.phase.died.length, 0);
 });
 
 test('guardia che protegge un lupo muore', () => {
   const s = setup(['lupo', 'lupo', 'veggente', 'prostituta', 'medium', 'guardia', 'contadino']);
+  wolvesKill(s, R(s, 'contadino').id);
   advanceTo(s, atStep('guardia'));
   night(s, R(s, 'guardia').id, { target: R(s, 'lupo').id });
-  wolvesKill(s, R(s, 'contadino').id);
   toDawn(s);
   assert.ok(!R(s, 'guardia').alive);
   assert.ok(!R(s, 'contadino').alive);
@@ -43,9 +43,9 @@ test('guardia che protegge un lupo muore', () => {
 
 test('angelo custode muore al posto del protetto', () => {
   const s = setup(['lupo', 'lupo', 'veggente', 'prostituta', 'medium', 'angelo', 'contadino']);
+  wolvesKill(s, R(s, 'veggente').id);
   advanceTo(s, atStep('angelo'));
   night(s, R(s, 'angelo').id, { target: R(s, 'veggente').id });
-  wolvesKill(s, R(s, 'veggente').id);
   toDawn(s);
   assert.ok(R(s, 'veggente').alive);
   assert.ok(!R(s, 'angelo').alive);
@@ -270,4 +270,17 @@ test('l\'indemoniato vince con i lupi e non risulta lupo al veggente', () => {
   advanceTo(s, (x) => x.phase.type === 'end');
   assert.equal(s.phase.result.winner, 'lupi');
   assert.ok(s.phase.result.winners.includes(R(s, 'indemoniato').id));
+});
+
+test('assassino fermato dalla guardia', () => {
+  const s = setup(['lupo', 'lupo', 'veggente', 'prostituta', 'medium', 'guardia', 'assassino', 'contadino', 'contadino']);
+  const t = R(s, 'veggente');
+  advanceTo(s, atStep('lupi'));
+  for (const id of s.phase.steps[s.phase.idx].actors) night(s, id, { pass: true });
+  advanceTo(s, atStep('guardia'));
+  night(s, R(s, 'guardia').id, { target: t.id });
+  advanceTo(s, atStep('assassino'));
+  night(s, R(s, 'assassino').id, { target: t.id });
+  toDawn(s);
+  assert.ok(t.alive);
 });

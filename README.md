@@ -81,7 +81,7 @@ in **Su misura** si scelgono a mano.
 
 **Ordine della notte** ⚑ (il regolamento lascia libero l'ordine, con priorità per chi agisce prima dei lupi):
 Duca e Duchessa e Massoni (solo la prima notte), Giulietta e Romeo, Mitomane, Lupo bastonato, Carceriere (dalla 2ª notte),
-Prostituta, Guardia, Angelo custode, Lupi, Assassino, Cacciatore, Veggente, Medium (dopo la prima vittima), Gufo,
+Lupi, Veggente, Medium (dopo la prima vittima), Prostituta, Guardia, Angelo custode, Assassino, Cacciatore, Gufo,
 Avvocato, Censuratore, Zombie, Scrutatore (notti pari dalla 2ª).
 I personaggi morti o fuori gioco vengono comunque chiamati, con una pausa di durata casuale, così il silenzio non tradisce nessuno.
 
@@ -102,7 +102,7 @@ Massoni (si riconoscono la prima notte), Sindaco (voto doppio nel ballottaggio).
 - Prigioniero del Carceriere: non può essere ucciso di notte e la sua azione notturna non ha effetto, senza che lo sappia.
   Il Veggente in cella riceve "visione offuscata".
 - Guardia, Angelo e Prostituta proteggono solo dall'attacco dei lupi. Assassino e Cacciatore vengono fermati
-  solo dalla Prostituta e dalla cella.
+  dalle protezioni (Prostituta, Guardia) e dalla cella.
 - Ordine delle protezioni sull'attacco dei lupi: cella, Prostituta, Guardia, Angelo (che muore al posto del protetto).
 - Zombie: immune ai lupi, tranne la notte in cui completa il contagio (in quel caso muore).
 - Giulietta e Romeo: se i lupi attaccano chi dorme fuori casa si salvano entrambi, se attaccano chi ospita muoiono entrambi.
