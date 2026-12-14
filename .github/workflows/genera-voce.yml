@@ -17,7 +17,7 @@ on:
         description: Voice ID ElevenLabs per questo stile
         type: string
         required: false
-        default: 0hh7H4ZVAtaGpm1VZyEN
+        default: oylComjHJMHCmqidJk2u
       provider:
         description: Servizio di sintesi vocale
         type: choice
