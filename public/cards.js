@@ -8,6 +8,7 @@ import { ROLES } from './engine/roles.js';
 export const CARD_FILES = {
   lupo: 'lupo', medium: 'medium', guardia: 'guardia', gufo: 'gufo', criceto: 'criceto',
   prostituta: 'prostituta', assassino: 'assassino', matto: 'matto', copiatore: 'mitomane',
+  indemoniato: 'indemoniato', massone: 'massone', sindaco: 'sindaco',
 };
 export const BACK_IMAGE = '/carte/retro.webp';
 export const GHOST_IMAGE = '/carte/fantasma.webp';

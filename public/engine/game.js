@@ -270,7 +270,7 @@ function actReady(s, p) {
 
 // ---------- notte ----------
 const STEP_ORDER = [
-  'duchi', 'amanti', 'copiatore', 'bastonato', 'carceriere', 'prostituta', 'guardia', 'angelo',
+  'duchi', 'massoni', 'amanti', 'copiatore', 'bastonato', 'carceriere', 'prostituta', 'guardia', 'angelo',
   'lupi', 'assassino', 'cacciatore', 'veggente', 'medium', 'gufo', 'avvocato', 'censuratore',
   'zombie', 'scrutatore',
 ];
@@ -280,6 +280,7 @@ function stepEnabled(s, key) {
   const has = (r) => g.deckRoles.includes(r);
   switch (key) {
     case 'duchi': return g.night === 1 && has('duca') && has('duchessa');
+    case 'massoni': return g.night === 1 && has('massone');
     case 'amanti': return has('giulietta') && has('romeo');
     case 'carceriere': return g.night >= 2 && has('carceriere');
     case 'medium': return has('medium') && gamers(s).some((p) => !p.alive);
@@ -292,6 +293,7 @@ function stepEnabled(s, key) {
 function stepActors(s, key) {
   switch (key) {
     case 'duchi': return alive(s).filter((p) => p.role === 'duca' || p.role === 'duchessa');
+    case 'massoni': return aliveRole(s, 'massone');
     case 'amanti': {
       const l = alive(s).filter((p) => p.role === 'giulietta' || p.role === 'romeo');
       return l.length === 2 ? l : [];
@@ -346,7 +348,7 @@ function stepTargets(s, p, key) {
     case 'prostituta': return alive(s).map((x) => x.id);
     case 'medium': return gamers(s).filter((x) => !x.alive).map((x) => x.id);
     case 'zombie': return others.filter((id) => !s.game.infected.includes(id));
-    case 'duchi': case 'amanti': case 'scrutatore': return [];
+    case 'duchi': case 'massoni': case 'amanti': case 'scrutatore': return [];
     default: return others;
   }
 }
@@ -364,7 +366,7 @@ function actNight(s, p, choice) {
 
   if (c.pass) {
     st.choices[p.id] = { pass: true };
-  } else if (st.key === 'duchi') {
+  } else if (st.key === 'duchi' || st.key === 'massoni') {
     st.choices[p.id] = { ok: true };
   } else if (st.key === 'amanti') {
     if (!['giulietta', 'romeo'].includes(c.casa)) return { error: 'Scegli una casa' };
@@ -708,7 +710,9 @@ function startVote2(s) {
 function finishVote2(s) {
   const g = s.game;
   const ph = s.phase;
-  const t = tally(ph.votes);
+  // il voto del Sindaco vale doppio nel ballottaggio
+  const t = {};
+  for (const [voter, target] of Object.entries(ph.votes)) t[target] = (t[target] || 0) + (P(s, voter)?.role === 'sindaco' ? 2 : 1);
   const max = Math.max(0, ...ph.nominees.map((id) => t[id] || 0));
   const top = ph.nominees.filter((id) => (t[id] || 0) === max);
   const elim = P(s, top[rint(s, 0, top.length - 1)]);
@@ -747,7 +751,7 @@ function computeWinners(s, result) {
   let w = [];
   if (result.winner === 'interrotta') return [];
   if (result.winner === 'villaggio') w = ps.filter((p) => ROLES[p.role].team === 'villaggio');
-  else if (result.winner === 'lupi') w = ps.filter((p) => p.everPack || p.role === 'assassino' || p.role === 'cacciatore');
+  else if (result.winner === 'lupi') w = ps.filter((p) => p.everPack || ['assassino', 'cacciatore', 'indemoniato'].includes(p.role));
   else if (result.winner === 'zombie') w = ps.filter((p) => p.id === g.zombieWin);
   const ids = new Set(w.map((p) => p.id));
   if (result.cieco) ids.add(result.cieco);
@@ -848,6 +852,7 @@ export function viewFor(s, pid) {
       if (me.role === 'duca' || me.role === 'duchessa') v.me.partner = gamers(s).find((p) => p.id !== me.id && (p.role === 'duca' || p.role === 'duchessa'))?.id;
       if (me.role === 'giulietta' || me.role === 'romeo') v.me.partner = gamers(s).find((p) => p.id !== me.id && (p.role === 'giulietta' || p.role === 'romeo'))?.id;
       if (me.role === 'carceriere' && g.prisoner) v.me.prisoner = g.prisoner;
+      if (me.role === 'massone') v.me.masons = gamers(s).filter((p) => p.id !== me.id && p.role === 'massone').map((p) => p.id);
     }
   }
 
@@ -914,7 +919,7 @@ function actionFor(s, me, st) {
   const g = s.game;
   const a = { step: st.key, mine: st.choices[me.id] || null };
   switch (st.key) {
-    case 'duchi':
+    case 'duchi': case 'massoni':
       a.kind = 'ack';
       a.see = st.actors.filter((id) => id !== me.id);
       break;

@@ -74,13 +74,13 @@ Basate sul regolamento di Lupus in Fabula fornito. Dove il regolamento non è pr
 
 **Composizione automatica (modalità Estesa)**: 2 lupi fino a 9 giocatori, 3 fino a 14, 4 fino a 20,
 5 fino a 25, 6 oltre. Sempre Veggente, Prostituta e Medium. Poi entrano le figure speciali in quest'ordine,
-lasciando almeno 1–3 Contadini: Guardia, Gufo, Matto, Criceto mannaro, Cappuccetto Rosso, Angelo custode, Avvocato,
-Giulietta e Romeo, Lupo bastonato, Censuratore, Mitomane (Copiatore), Carceriere, Duca e Duchessa, Assassino,
+lasciando almeno 1–3 Contadini: Guardia, Gufo, Matto, Criceto mannaro, Indemoniato, 2 Massoni, Cappuccetto Rosso, Angelo custode, Avvocato,
+Giulietta e Romeo, Sindaco, Lupo bastonato, Censuratore, Mitomane (Copiatore), Carceriere, Duca e Duchessa, Assassino,
 Scemo del villaggio, Cieco, Demone, Scrutatore, Zombie, Cacciatore. In modalità **Base** le speciali non ci sono,
 in **Su misura** si scelgono a mano.
 
 **Ordine della notte** ⚑ (il regolamento lascia libero l'ordine, con priorità per chi agisce prima dei lupi):
-Duca e Duchessa (solo la prima notte), Giulietta e Romeo, Copiatore, Lupo bastonato, Carceriere (dalla 2ª notte),
+Duca e Duchessa e Massoni (solo la prima notte), Giulietta e Romeo, Mitomane, Lupo bastonato, Carceriere (dalla 2ª notte),
 Prostituta, Guardia, Angelo custode, Lupi, Assassino, Cacciatore, Veggente, Medium (dopo la prima vittima), Gufo,
 Avvocato, Censuratore, Zombie, Scrutatore (notti pari dalla 2ª).
 I personaggi morti o fuori gioco vengono comunque chiamati, con una pausa di durata casuale, così il silenzio non tradisce nessuno.
@@ -94,6 +94,9 @@ Chi vince con la propria squadra vince anche se è morto.
 **Votazioni** ⚑: votano solo i vivi non censurati. Nella prima votazione i due più votati salgono al rogo
 (l'Avvocato toglie un voto al suo protetto). Il gufato prende il posto del secondo.
 Nella seconda votano i vivi non sospettati. **Parità: sorteggio.** Voti palesi di default; lo Scrutatore può renderli segreti.
+
+**Ruoli aggiunti** (non presenti nel PDF): Indemoniato (sta con i lupi senza conoscerli, il Veggente lo vede umano),
+Massoni (si riconoscono la prima notte), Sindaco (voto doppio nel ballottaggio).
 
 **Interpretazioni** ⚑
 - Prigioniero del Carceriere: non può essere ucciso di notte e la sua azione notturna non ha effetto, senza che lo sappia.

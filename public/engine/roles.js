@@ -107,6 +107,18 @@ export const ROLES = {
     name: 'Romeo', team: 'villaggio',
     desc: 'Conosce Giulietta. Ogni notte decidete dove dormire: se i lupi attaccano chi è fuori casa vi salvate, se attaccano chi ospita morite entrambi.',
   },
+  indemoniato: {
+    name: 'Indemoniato', team: 'lupi',
+    desc: 'È umano ma sta con i lupi, senza sapere chi sono. Per Veggente e Medium non è un lupo. Vince se vincono i lupi.',
+  },
+  massone: {
+    name: 'Massone', team: 'villaggio',
+    desc: 'La prima notte i Massoni si svegliano insieme e si riconoscono. Sanno di potersi fidare l\'uno dell\'altro.',
+  },
+  sindaco: {
+    name: 'Sindaco', team: 'villaggio',
+    desc: 'Nella votazione finale (il ballottaggio tra i due sospettati) il suo voto vale doppio.',
+  },
   scrutatore: {
     name: 'Scrutatore', team: 'villaggio',
     desc: 'Dalla seconda notte, una notte sì e una no, decide se le votazioni del giorno dopo saranno segrete.',
@@ -116,8 +128,8 @@ export const ROLES = {
 // Ordine in cui le carte speciali entrano in partita al crescere dei giocatori.
 // Le coppie entrano solo insieme.
 export const SPECIAL_ORDER = [
-  'guardia', 'gufo', 'matto', 'criceto', 'cappuccetto', 'angelo', 'avvocato',
-  ['giulietta', 'romeo'], 'bastonato', 'censuratore', 'copiatore', 'carceriere',
+  'guardia', 'gufo', 'matto', 'criceto', 'indemoniato', ['massone', 'massone'], 'cappuccetto', 'angelo', 'avvocato',
+  ['giulietta', 'romeo'], 'sindaco', 'bastonato', 'censuratore', 'copiatore', 'carceriere',
   ['duca', 'duchessa'], 'assassino', 'scemo', 'cieco', 'demone', 'scrutatore',
   'zombie', 'cacciatore',
 ];

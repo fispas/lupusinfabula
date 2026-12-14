@@ -4,6 +4,7 @@
 
 export const STEP_LABEL = {
   duchi: 'Duca e Duchessa',
+  massoni: 'Massoni',
   amanti: 'Giulietta e Romeo',
   copiatore: 'Mitomane',
   bastonato: 'Lupo bastonato',
@@ -40,7 +41,7 @@ const CLOSE_PLURAL = [
   'Grazie, {ruolo}. Chiudete gli occhi.',
 ];
 
-export const PLURAL_STEPS = new Set(['duchi', 'amanti', 'lupi']);
+export const PLURAL_STEPS = new Set(['duchi', 'massoni', 'amanti', 'lupi']);
 
 export const LINES = {
   benvenuto: [

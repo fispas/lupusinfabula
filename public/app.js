@@ -253,7 +253,7 @@ function seg(name, value, opts) {
 }
 
 function settingsPanel(s) {
-  const specials = SPECIAL_ORDER.flat();
+  const specials = [...new Set(SPECIAL_ORDER.flat())];
   const chosen = new Set(s.specials || []);
   let custom = '';
   if (s.mode === 'personalizzata') {
@@ -301,6 +301,7 @@ function cardHint() {
   const extra = [];
   if (me.alive && me.allies?.length) extra.push(`Il tuo branco: <b>${me.allies.map(nameOf).join(', ')}</b>`);
   if (me.alive && me.partner) extra.push(`Conosci: <b>${nameOf(me.partner)}</b>`);
+  if (me.alive && me.masons?.length) extra.push(`Gli altri massoni: <b>${me.masons.map(nameOf).join(', ')}</b>`);
   if (me.role !== me.origRole) extra.push(`Prima eri: ${esc(ROLES[me.origRole].name)}`);
   extra.push('Si richiude da sola tra qualche secondo');
   return extra.join('<br>');

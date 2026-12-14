@@ -226,3 +226,48 @@ test('l\'host chiude la stanza: nessuno può più entrare', () => {
   assert.ok(joinGame(s, { token: 'nuovo-token-xxxxxxxx', name: 'Nuovo' }).error);
   assert.ok(joinGame(s, { token: 'token-1-xxxxxxxx', name: 'G1' }).error);
 });
+
+test('massoni si riconoscono la prima notte', () => {
+  const s = setup(['lupo', 'lupo', 'veggente', 'prostituta', 'medium', 'massone', 'massone', 'contadino']);
+  advanceTo(s, atStep('massoni'));
+  const [m1, m2] = s.players.filter((p) => p.role === 'massone');
+  const a = viewFor(s, m1.id).phase.action;
+  assert.equal(a.kind, 'ack');
+  assert.deepEqual(a.see, [m2.id]);
+  assert.deepEqual(viewFor(s, m1.id).me.masons, [m2.id]);
+  assert.ok(!viewFor(s, R(s, 'contadino').id).me.masons);
+});
+
+test('il voto del sindaco vale doppio nel ballottaggio', () => {
+  const s = setup(['lupo', 'veggente', 'prostituta', 'medium', 'sindaco', 'contadino', 'contadino'], { mode: 'personalizzata', lupi: 1 });
+  advanceTo(s, atStep('lupi'));
+  night(s, R(s, 'lupo').id, { pass: true });
+  toVote(s, 'vote1');
+  const [a, b] = [R(s, 'veggente'), R(s, 'medium')];
+  for (const id of s.phase.eligible) act(s, id, { type: 'vote', target: id === a.id ? b.id : a.id === id ? b.id : (id === b.id ? a.id : (s.players.findIndex((p) => p.id === id) % 2 ? a.id : b.id)) });
+  toVote(s, 'vote2');
+  const [n1, n2] = s.phase.nominees;
+  const sindaco = R(s, 'sindaco');
+  const others = s.phase.eligible.filter((id) => id !== sindaco.id);
+  // sindaco da solo contro un altro elettore: vince il sindaco (2 a 1)
+  assert.ok(s.phase.eligible.includes(sindaco.id));
+  act(s, sindaco.id, { type: 'vote', target: n1 });
+  act(s, others[0], { type: 'vote', target: n2 });
+  for (const id of others.slice(1)) act(s, id, { type: 'vote', target: id === others[1] ? n2 : n1 });
+  toVote(s, 'execution');
+  const t = s.phase.vote2.tally;
+  const expected1 = 2 + others.slice(1).filter((id) => id !== others[1]).length;
+  assert.equal(t[n1], expected1);
+});
+
+test('l\'indemoniato vince con i lupi e non risulta lupo al veggente', () => {
+  const s = setup(['lupo', 'indemoniato', 'veggente', 'prostituta', 'medium', 'contadino'], { mode: 'personalizzata', lupi: 1 });
+  advanceTo(s, atStep('veggente'));
+  night(s, R(s, 'veggente').id, { target: R(s, 'indemoniato').id });
+  assert.match(R(s, 'veggente').notes.at(-1).text, /non è un lupo/);
+  for (const p of s.players) if (!['lupo', 'indemoniato'].includes(p.role)) p.alive = false;
+  for (const p of s.players) if (p.role === 'indemoniato') p.alive = false;
+  advanceTo(s, (x) => x.phase.type === 'end');
+  assert.equal(s.phase.result.winner, 'lupi');
+  assert.ok(s.phase.result.winners.includes(R(s, 'indemoniato').id));
+});
