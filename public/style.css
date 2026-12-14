@@ -192,3 +192,15 @@ body.night .answer { background: var(--parch2); color: var(--ink); }
 .status-dot.off { background: var(--red); }
 .hidden { display: none !important; }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+
+/* galleria delle carte */
+.gallery { position: fixed; inset: 0; z-index: 12; overflow: auto; background: var(--parch); -webkit-overflow-scrolling: touch; }
+body.night .gallery { background: var(--navy4); }
+.gallery::before { content: ''; position: fixed; inset: 0; z-index: -1; background: inherit; }
+.gallery-in { max-width: 640px; margin: 0 auto; padding: max(16px, env(safe-area-inset-top)) 16px calc(30px + env(safe-area-inset-bottom)); }
+.gal-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 12px; }
+.gal-tile { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 0; background: transparent; border: 0; box-shadow: none; min-height: 0; color: inherit; font-weight: 600; font-size: 14px; text-align: center; }
+.gal-tile img, .gal-fallback { width: 100%; aspect-ratio: 2 / 3; object-fit: cover; border-radius: 6px; box-shadow: 0 4px 12px rgba(43, 33, 23, .3); transition: transform .15s; }
+.gal-tile:active img, .gal-tile:active .gal-fallback { transform: scale(.96) rotate(-1deg); }
+.gal-fallback { display: grid; place-items: center; background: var(--navy); border: 2px solid var(--gold); opacity: .8; }
+.gal-fallback svg { width: 60%; height: auto; }

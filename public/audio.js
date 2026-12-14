@@ -11,9 +11,19 @@ export const prefs = {
   voice: LS('voice', true),
   ambient: LS('ambient', true),
   fx: LS('fx', true),
-  voiceMode: LS('voiceMode', 'browser'), // 'browser' | 'mp3'
+  voiceMode: LS('voiceMode', null), // 'browser' | 'mp3' | null = automatico (mp3 se presenti)
   volume: LS('volume', 0.8),
 };
+// se nessuno ha scelto, usa la voce registrata quando gli mp3 sono stati pubblicati
+export async function detectVoiceMode() {
+  if (prefs.voiceMode) return prefs.voiceMode;
+  try {
+    const r = await fetch('/voice/notte_0.mp3', { method: 'HEAD', cache: 'no-store' });
+    prefs.voiceMode = r.ok && (r.headers.get('content-type') || '').includes('audio') ? 'mp3' : 'browser';
+  } catch { prefs.voiceMode = 'browser'; }
+  return prefs.voiceMode;
+}
+
 export function setPref(k, v) { prefs[k] = v; SS(k === 'master' ? 'audioMaster' : k, v); applyMix(); }
 
 let ctx = null, master = null, ambBus = null, fxBus = null;

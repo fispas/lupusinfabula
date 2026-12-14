@@ -1,7 +1,7 @@
 import { ROLES, SPECIAL_ORDER, MIN_PLAYERS, MAX_PLAYERS } from './engine/roles.js';
 import { STEP_LABEL } from './engine/voice.js';
 import * as audio from './audio.js';
-import { cardFront, cardBack, roleThumb, roleTeam, preloadCards, GHOST_IMAGE, NARRATOR_IMAGE } from './cards.js';
+import { cardFront, cardBack, roleThumb, roleTeam, preloadCards, cardImage, GHOST_IMAGE, NARRATOR_IMAGE, BACK_IMAGE, TEAM_COLORS } from './cards.js';
 import { createFlipCard } from './flipcard.js';
 
 const $app = document.getElementById('app');
@@ -85,7 +85,7 @@ function onState(v) {
   st.v = v;
   const ph = v.phase;
   const key = `${ph.type}|${ph.step?.key || ''}|${ph.stage || ''}|${v.night}|${v.day}`;
-  if (key !== st.phaseKey) { st.phaseKey = key; st.sel = null; st.carcere = null; if (st.card && ph.type !== 'reveal') st.card.hide(true); }
+  if (key !== st.phaseKey) { st.phaseKey = key; st.sel = null; st.carcere = null; st.decoySel = null; st.decoyDone = false; if (st.card && ph.type !== 'reveal') st.card.hide(true); }
   if (v.me?.role && !st.preloaded) { preloadCards([v.me.role]); st.preloaded = true; }
 
   // voce ed effetti: solo il dispositivo "master", solo i cue nuovi
@@ -103,7 +103,11 @@ function onState(v) {
   } else audio.setAmbience(null);
 
   // vibrazione quando tocca a te di notte (hai gli occhi chiusi!)
-  if (ph.action && !prevAction && navigator.vibrate) navigator.vibrate([120, 80, 120]);
+  // di notte vibrano tutti i telefoni dei vivi a ogni turno: la vibrazione non tradisce chi agisce
+  const stepKey = ph.type === 'night' && ph.stage === 'act' ? `${v.night}|${ph.stepIndex}` : null;
+  if (stepKey && stepKey !== st.lastVibStep && v.me?.alive && navigator.vibrate) navigator.vibrate([90, 60, 90]);
+  st.lastVibStep = stepKey;
+  void prevAction;
   if (ph.type !== 'lobby') keepAwake();
   render();
 }
@@ -142,7 +146,7 @@ function render() {
   const nightUI = !!v && NIGHT_PHASES.has(v.phase.type);
   document.body.classList.toggle('night', nightUI);
   document.querySelector('meta[name=theme-color]').content = nightUI ? '#15223A' : '#EADBB8';
-  if (!st.code) { $app.innerHTML = homeView(); return; }
+  if (!st.code) { $app.innerHTML = homeView() + galleryView(); mountGallery(); return; }
   if (st.closedRoom) {
     $app.innerHTML = `<div class="logo">${logoSvg()}<h2>La stanza è stata chiusa</h2><p class="muted">L'host ha chiuso la stanza ${esc(st.code)}.</p></div>
       <button class="btn-primary btn-block" data-a="home">Torna all'inizio</button>`;
@@ -156,8 +160,9 @@ function render() {
     lobby: lobbyView, reveal: revealView, night: nightView, dawn: dawnView, discussion: discussionView,
     vote1: vote1View, defense: defenseView, vote2: vote2View, execution: executionView, end: endView,
   }[v.phase.type] || (() => ''))();
-  $app.innerHTML = header() + body + dock() + sheet();
+  $app.innerHTML = header() + body + dock() + sheet() + galleryView();
   mountCard();
+  mountGallery();
   if (v.phase.type === 'lobby') drawQr();
   tickTimers();
 }
@@ -188,7 +193,7 @@ function dock() {
   if (inGame) btns.push(`<button class="btn-ghost" data-a="sheet" data-s="card">La mia carta</button>`);
   if (inGame) btns.push(`<button class="btn-ghost" data-a="sheet" data-s="diary">Diario${v.me.notes.length ? ` · ${v.me.notes.length}` : ''}</button>`);
   btns.push(`<button class="btn-ghost" data-a="sheet" data-s="audio">${isAudioMaster() ? 'Voce: qui' : 'Audio'}</button>`);
-  if (v.phase.type === 'lobby' || v.isMaster) btns.push(`<button class="btn-ghost" data-a="sheet" data-s="rules">Ruoli</button>`);
+  if (v.phase.type === 'lobby' || v.isMaster) btns.push(`<button class="btn-ghost" data-a="gallery">Carte</button>`);
   if (v.isHost && v.phase.type !== 'lobby') btns.push(`<button class="btn-ghost" data-a="sheet" data-s="game">Partita</button>`);
   return `<nav class="dock">${btns.join('')}</nav>`;
 }
@@ -205,6 +210,8 @@ function homeView() {
     <div><label class="field" for="cd">Hai un codice?</label><input id="cd" class="code" type="text" maxlength="4" autocapitalize="characters" placeholder="ABCD"></div>
     <button class="btn-mint btn-block" data-a="enter">Entra</button>
   </div>
+  <div class="spacer"></div>
+  <button class="btn-ghost btn-block" data-a="gallery">Ammira le carte</button>
   <p class="muted center" style="margin-top:18px;font-size:14px">Da ${MIN_PLAYERS} a ${MAX_PLAYERS} giocatori, ognuno col proprio telefono. Nessuna registrazione.</p>`;
 }
 
@@ -348,6 +355,8 @@ function nightView() {
   const v = st.v; const ph = v.phase;
   const label = ph.step ? `Si sveglia: ${esc(ph.step.label)}` : 'Il villaggio si addormenta';
   if (ph.action) return `<p class="center muted">${label}</p>` + actionView(ph.action);
+  // anti-sbirciata: durante ogni turno anche chi non agisce tocca un nome, con una schermata identica
+  if (ph.stage === 'act' && v.me?.alive) return `<p class="center muted">${label}</p>` + decoyView();
   const dead = v.me && !v.me.alive;
   // la risposta di stanotte (Veggente, Medium, Copiatore, Lupo bastonato) resta visibile
   const ans = !dead ? lastNoteTonight() : null;
@@ -362,11 +371,24 @@ function ghostCard() {
   return `<img src="${GHOST_IMAGE}" alt="Fantasma" style="width:min(52vw,210px);border-radius:12px;box-shadow:0 10px 24px rgba(0,0,0,.4);margin:6px auto 12px;display:block">`;
 }
 
-function targetGrid(ids, { selected, counts } = {}) {
+function decoyView() {
+  const v = st.v;
+  if (st.decoyDone) {
+    return `<div class="panel stack center"><h3>Fatto</h3><p class="muted">Chiudi gli occhi quando il master te lo dice.</p></div>`;
+  }
+  const ids = v.players.filter((p) => p.alive && !p.isMaster && p.id !== v.you).map((p) => p.id);
+  return `<div class="panel stack"><h3 class="center">Tocca un nome a caso</h3>
+    <p class="muted center" style="font-size:15px">Anche se non è il tuo turno: così nessuno capisce chi sta agendo.</p>
+    ${targetGrid(ids, { selected: st.decoySel, action: 'decoyPick' })}
+    <button class="btn-primary btn-block" data-a="decoyOk" ${st.decoySel ? '' : 'disabled'}>Conferma</button>
+    <button class="btn-ghost btn-block" data-a="decoyOk">Nessuno stanotte</button></div>`;
+}
+
+function targetGrid(ids, { selected, counts, action = 'pick' } = {}) {
   return `<div class="players">${ids.map((id) => {
     const p = P(id); if (!p) return '';
     const c = counts?.[id];
-    return `<button class="pl ${selected === id ? 'sel' : ''} ${p.alive ? '' : 'dead'}" data-a="pick" data-id="${id}">${av(p)}<span class="nm">${esc(p.name)}</span>${c ? `<span class="votes">${c}</span>` : ''}</button>`;
+    return `<button class="pl ${selected === id ? 'sel' : ''} ${p.alive ? '' : 'dead'}" data-a="${action}" data-id="${id}">${av(p)}<span class="nm">${esc(p.name)}</span>${c ? `<span class="votes">${c}</span>` : ''}</button>`;
   }).join('')}</div>`;
 }
 
@@ -562,6 +584,53 @@ function choiceText(c) {
   return 'ok';
 }
 
+// ---------- galleria delle carte ----------
+const GALLERY_EXTRA = [
+  { key: '_retro', name: 'Retro', img: BACK_IMAGE, desc: 'Il dorso di tutte le carte di Lupus in Fabula.' },
+  { key: '_narratore', name: 'Narratore', img: NARRATOR_IMAGE, desc: 'Conduce il gioco e narra gli eventi. Nell\'app è il master virtuale, oppure chi sceglie "Lo faccio io".' },
+  { key: '_fantasma', name: 'Fantasma', img: GHOST_IMAGE, desc: 'Chi viene eliminato diventa un fantasma: osserva in silenzio fino alla fine.' },
+];
+const TEAM_ORDER = ['villaggio', 'lupi', 'solo'];
+
+function galleryView() {
+  if (!st.gallery) return '';
+  const sel = st.gallerySel;
+  if (sel) {
+    const extra = GALLERY_EXTRA.find((e) => e.key === sel);
+    const name = extra ? extra.name : ROLES[sel].name;
+    const desc = extra ? extra.desc : ROLES[sel].desc;
+    const team = extra ? null : roleTeam(sel);
+    const missing = !extra && !cardImage(sel);
+    return `<div class="gallery"><div class="gallery-in">
+      <div class="row"><button class="btn-ghost btn-small" data-a="galleryBack">‹ Tutte le carte</button><span class="grow"></span><button class="btn-ghost btn-small" data-a="galleryClose">Chiudi</button></div>
+      <div class="fc-wrap" data-gallery-slot style="margin-top:14px"></div>
+      <h2 class="center" style="margin-top:22px">${esc(name)}</h2>
+      ${team ? `<p class="center"><span class="chip ${team}">${TEAM_COLORS[team].label}</span>${missing ? ' <span class="chip">illustrazione in arrivo</span>' : ''}</p>` : ''}
+      <p class="center" style="max-width:420px;margin:8px auto">${esc(desc)}</p>
+      <p class="center muted" style="font-size:14px">Trascina o tocca la carta per girarla</p>
+    </div></div>`;
+  }
+  const byTeam = TEAM_ORDER.map((t) => {
+    const keys = Object.keys(ROLES).filter((k) => roleTeam(k) === t);
+    return `<h3 style="margin:18px 0 8px">${TEAM_COLORS[t].label}</h3><div class="gal-grid">${keys.map((k) => galleryTile(k, ROLES[k].name, cardImage(k))).join('')}</div>`;
+  }).join('');
+  const extras = `<h3 style="margin:18px 0 8px">Il resto del mazzo</h3><div class="gal-grid">${GALLERY_EXTRA.map((e) => galleryTile(e.key, e.name, e.img)).join('')}</div>`;
+  return `<div class="gallery"><div class="gallery-in">
+    <div class="row"><h2 class="grow" style="margin:0">Le carte</h2><button class="btn-ghost btn-small" data-a="galleryClose">Chiudi</button></div>
+    <p class="muted">Tocca una carta per ammirarla e girarla.</p>${byTeam}${extras}</div></div>`;
+}
+
+function galleryTile(key, name, img) {
+  const face = img ? `<img src="${img}" alt="" loading="lazy">` : `<div class="gal-fallback">${roleThumb(key, 56)}</div>`;
+  return `<button class="gal-tile" data-a="galleryOpen" data-k="${key}">${face}<span>${esc(name)}</span></button>`;
+}
+
+function mountGallery() {
+  const slot = $app.querySelector('[data-gallery-slot]');
+  if (!slot || !st.galleryCard) return;
+  slot.appendChild(st.galleryCard.el);
+}
+
 // ---------- fogli ----------
 function sheet() {
   if (!st.sheet) return '';
@@ -670,6 +739,20 @@ const handlers = {
   carcere(d) { st.carcere = d.op; st.sel = null; render(); },
   night(d) { send({ type: 'night', choice: JSON.parse(d.c) }); },
   avanti() { send({ type: 'avanti' }); },
+  decoyPick(d) { st.decoySel = d.id; render(); },
+  decoyOk() { st.decoyDone = true; st.decoySel = null; render(); },
+  gallery() { st.gallery = true; st.gallerySel = null; st.galleryCard = null; render(); window.scrollTo(0, 0); },
+  galleryClose() { st.gallery = false; st.gallerySel = null; st.galleryCard = null; render(); },
+  galleryBack() { st.gallerySel = null; st.galleryCard = null; render(); },
+  galleryOpen(d) {
+    const k = d.k;
+    const extra = GALLERY_EXTRA.find((e) => e.key === k);
+    const front = extra ? `<img class="fc-img" src="${extra.img}" alt="" draggable="false">` : cardFront(k);
+    const back = k === '_retro' ? `<img class="fc-img" src="${GHOST_IMAGE}" alt="" draggable="false">` : cardBack();
+    st.gallerySel = k;
+    st.galleryCard = createFlipCard({ front, back, autoHideMs: 0, startFaceUp: true });
+    render();
+  },
   confirm(d) { st.confirm = d.k || null; render(); },
   abort() { st.confirm = null; st.sheet = null; send({ type: 'abort' }); },
   close() { st.confirm = null; send({ type: 'close' }); },
@@ -738,6 +821,7 @@ function go(code) {
 }
 window.addEventListener('popstate', () => { st.code = codeFromPath(); if (st.ws) { st.ws.onclose = null; st.ws.close(); } st.v = null; render(); if (st.code) connect(); });
 
+audio.detectVoiceMode().then(() => { if (st.sheet === 'audio') render(); });
 render();
 if (st.code) {
   if (!st.name && !localStorage.getItem(`lupus:token:${st.code}`)) { st.needName = true; render(); } else connect();

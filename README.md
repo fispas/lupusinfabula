@@ -46,16 +46,26 @@ In locale: `npm run dev` e apri `http://localhost:8787`. Test: `npm test`.
 
 ## Voce preregistrata (opzionale)
 
-```bash
-node scripts/genera-voce.mjs            # chiede provider, chiave e voce
-npm run deploy
-```
+Il copione sono 105 frasi (circa 4.700 caratteri): bastano i piani gratuiti.
 
-- ElevenLabs: serve la chiave API e il Voice ID di una voce italiana maschile, calda e profonda.
-- Azure: chiave Speech, regione e voce (predefinita `it-IT-DiegoNeural`, rallentata e abbassata).
+**Da GitHub, senza installare niente** (consigliato)
+1. Crea la chiave del servizio scelto (vedi sotto).
+2. Repo → Settings → Secrets and variables → Actions → New repository secret:
+   - ElevenLabs: `ELEVEN_API_KEY` e `ELEVEN_VOICE_ID`
+   - Azure: `AZURE_KEY`, `AZURE_REGION` (es. `westeurope`), `AZURE_VOICE` (es. `it-IT-DiegoNeural`)
+3. Repo → Actions → "Genera voce del master" → Run workflow, scegli il servizio.
+4. In pochi minuti gli mp3 finiscono in `public/voice/` e Cloudflare pubblica da solo.
+   L'app li usa in automatico; si può tornare alla voce del telefono dal menu Audio.
 
-Genera 100 frasi in `public/voice/`. Le frasi con i nomi dei giocatori hanno una versione senza nomi (il nome
-compare a schermo). Sul telefono master: Audio → Voce → "Registrata". Se un file manca usa la voce del telefono.
+**Dal PC**: `node scripts/genera-voce.mjs` (chiede servizio, chiave e voce), poi commit e push di `public/voice/`.
+
+- ElevenLabs: piano gratuito (10.000 crediti al mese, uso non commerciale con attribuzione). Chiave in Developers → API keys;
+  la voce si sceglie in Voices → Voice Library (filtro lingua italiana, maschile, calda) → "Add to my voices" → copia il Voice ID.
+- Azure: risorsa "Speech" con piano gratuito F0 (500.000 caratteri al mese); chiave e regione in "Keys and Endpoint".
+
+Le frasi con i nomi dei giocatori hanno una versione senza nomi (il nome compare a schermo).
+
+Voce sintetizzata con ElevenLabs o Azure AI Speech (se generata).
 
 ## Come si gioca
 

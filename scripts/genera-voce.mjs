@@ -18,8 +18,10 @@ const OUT = path.join(ROOT, 'public', 'voice');
 const force = argv.includes('--force');
 const only = (argv.find((a) => a.startsWith('--solo=')) || '').slice(7);
 
-const rl = createInterface({ input: stdin, output: stdout });
-const ask = async (q, def) => (await rl.question(`${q}${def ? ` [${def}]` : ''}: `)).trim() || def || '';
+// interattivo solo da terminale; su GitHub Actions legge tutto dalle variabili d'ambiente
+const interactive = !!stdin.isTTY;
+const rl = interactive ? createInterface({ input: stdin, output: stdout }) : null;
+const ask = async (q, def) => (interactive ? (await rl.question(`${q}${def ? ` [${def}]` : ''}: `)).trim() || def || '' : def || '');
 
 let provider = env.PROVIDER || await ask('Provider (elevenlabs / azure)', 'elevenlabs');
 provider = provider.toLowerCase();
@@ -33,7 +35,7 @@ if (provider === 'elevenlabs') {
   cfg.region = env.AZURE_REGION || await ask('Regione', 'westeurope');
   cfg.voice = env.AZURE_VOICE || await ask('Voce', 'it-IT-DiegoNeural');
 } else { console.error('Provider sconosciuto'); exit(1); }
-rl.close();
+rl?.close();
 if (!cfg.key || !cfg.voice) { console.error('Chiave e voce sono obbligatorie'); exit(1); }
 
 async function tts(text) {
@@ -86,4 +88,5 @@ for (const l of lines) {
   await new Promise((r) => setTimeout(r, 250));
 }
 console.log(`Fatto: ${done} generati, ${skipped} già presenti, ${failed} errori.`);
+if (failed && !done) exit(1);
 console.log('Poi: npm run deploy, e nel menu Audio del telefono master scegli "Registrata".');

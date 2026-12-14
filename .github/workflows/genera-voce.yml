@@ -1,0 +1,48 @@
+# Genera gli mp3 del master virtuale e li pubblica nel repo (Cloudflare poi fa il deploy da solo).
+# Si avvia a mano: GitHub > Actions > "Genera voce del master" > Run workflow.
+# Segreti richiesti (Settings > Secrets and variables > Actions):
+#   ElevenLabs: ELEVEN_API_KEY, ELEVEN_VOICE_ID
+#   Azure:      AZURE_KEY, AZURE_REGION (es. westeurope), AZURE_VOICE (es. it-IT-DiegoNeural)
+name: Genera voce del master
+
+on:
+  workflow_dispatch:
+    inputs:
+      provider:
+        description: Servizio di sintesi vocale
+        type: choice
+        options: [elevenlabs, azure]
+        default: elevenlabs
+      rigenera:
+        description: Rigenera anche le frasi già presenti
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  voce:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Genera gli mp3
+        env:
+          PROVIDER: ${{ inputs.provider }}
+          ELEVEN_API_KEY: ${{ secrets.ELEVEN_API_KEY }}
+          ELEVEN_VOICE_ID: ${{ secrets.ELEVEN_VOICE_ID }}
+          AZURE_KEY: ${{ secrets.AZURE_KEY }}
+          AZURE_REGION: ${{ secrets.AZURE_REGION }}
+          AZURE_VOICE: ${{ secrets.AZURE_VOICE }}
+        run: node scripts/genera-voce.mjs ${{ inputs.rigenera && '--force' || '' }} < /dev/null
+      - name: Pubblica gli mp3
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898283+github-actions[bot]@users.noreply.github.com"
+          git add public/voice
+          if git diff --cached --quiet; then echo "Nessun file nuovo"; exit 0; fi
+          git commit -m "Voce del master generata con ${{ inputs.provider }}"
+          git push

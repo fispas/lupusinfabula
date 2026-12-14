@@ -10,7 +10,7 @@ const SWIPE_V = 0.55;      // gradi/ms oltre i quali il rilascio è uno swipe
 const TAP_MS = 220;
 const TAP_PX = 8;
 
-export function createFlipCard({ front = '', back = '', onChange } = {}) {
+export function createFlipCard({ front = '', back = '', onChange, autoHideMs = AUTO_HIDE_MS, startFaceUp = false } = {}) {
   const el = document.createElement('div');
   el.className = 'fc';
   el.tabIndex = 0;
@@ -63,7 +63,7 @@ export function createFlipCard({ front = '', back = '', onChange } = {}) {
 
   function scheduleHide() {
     clearTimeout(hideTimer);
-    if (faceUp) hideTimer = setTimeout(() => api.hide(), AUTO_HIDE_MS);
+    if (faceUp && autoHideMs > 0) hideTimer = setTimeout(() => api.hide(), autoHideMs);
   }
 
   function flip(dir = 1) {
@@ -123,9 +123,11 @@ export function createFlipCard({ front = '', back = '', onChange } = {}) {
     if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); flip(faceUp ? -1 : 1); }
   });
 
-  const onHidden = () => { if (document.visibilityState === 'hidden') api.hide(true); };
-  document.addEventListener('visibilitychange', onHidden);
-  window.addEventListener('blur', () => api.hide(true));
+  // la carta segreta si richiude se l'app va in background (non serve per la galleria)
+  if (autoHideMs > 0) {
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') api.hide(true); });
+    window.addEventListener('blur', () => api.hide(true));
+  }
 
   const api = {
     el,
@@ -141,6 +143,7 @@ export function createFlipCard({ front = '', back = '', onChange } = {}) {
     },
     flip,
   };
+  if (startFaceUp) angle = 180;
   draw(0);
   return api;
 }
