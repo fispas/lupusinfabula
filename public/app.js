@@ -1,0 +1,686 @@
+import { ROLES, SPECIAL_ORDER, MIN_PLAYERS, MAX_PLAYERS } from './engine/roles.js';
+import { STEP_LABEL } from './engine/voice.js';
+import * as audio from './audio.js';
+import { cardFront, cardBack, roleArt, roleTeam } from './cards.js';
+
+const $app = document.getElementById('app');
+const AV = ['#F7B2C0', '#BFE8D5', '#CFE6F8', '#FCEBA8', '#CDB9F0', '#FFD6BF', '#B9E4E0', '#F3C6E8', '#D9EBB4', '#FFE0A3', '#C9D3F7', '#F2C3B0'];
+const NIGHT_PHASES = new Set(['night']);
+
+const st = {
+  code: codeFromPath(), ws: null, v: null, offset: 0, conn: 'off', lastCue: null,
+  revealed: false, sel: null, carcere: null, sheet: null, fatal: null, needName: false,
+  name: localStorage.getItem('lupus:name') || '', phaseKey: '', wake: null, backoff: 500,
+};
+
+// ---------- utilità ----------
+function codeFromPath() {
+  const m = location.pathname.match(/^\/([A-Za-z]{4})\/?$/);
+  return m ? m[1].toUpperCase() : null;
+}
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const nowS = () => Date.now() + st.offset;
+const P = (id) => st.v?.players.find((p) => p.id === id);
+const nameOf = (id) => esc(P(id)?.name || '?');
+function tokenFor(code) {
+  const k = `lupus:token:${code}`;
+  let t = localStorage.getItem(k);
+  if (!t) {
+    const b = crypto.getRandomValues(new Uint8Array(16));
+    t = [...b].map((x) => x.toString(16).padStart(2, '0')).join('');
+    localStorage.setItem(k, t);
+  }
+  return t;
+}
+function toast(msg) {
+  const el = document.getElementById('toast');
+  el.textContent = msg; el.classList.add('on');
+  clearTimeout(toast.t); toast.t = setTimeout(() => el.classList.remove('on'), 2600);
+}
+function av(p, size = 46) {
+  const initial = esc((p.name || '?').trim().charAt(0).toUpperCase());
+  return `<span class="av" style="background:${AV[p.avatar % AV.length]};width:${size}px;height:${size}px">${initial}</span>`;
+}
+function fmt(ms) {
+  const s = Math.max(0, Math.ceil(ms / 1000));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+}
+const isAudioMaster = () => (audio.prefs.master ?? !!st.v?.isHost);
+
+// ---------- connessione ----------
+function connect() {
+  if (!st.code) return;
+  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+  const ws = new WebSocket(`${proto}://${location.host}/ws/${st.code}`);
+  st.ws = ws; st.conn = 'connecting';
+  ws.onopen = () => {
+    st.conn = 'on'; st.backoff = 500;
+    ws.send(JSON.stringify({ t: 'hello', token: tokenFor(st.code), name: st.name }));
+  };
+  ws.onmessage = (e) => {
+    const m = JSON.parse(e.data);
+    if (m.t === 'state') { st.offset = m.serverNow - Date.now(); onState(m.v); }
+    else if (m.t === 'error') {
+      if (m.fatal) {
+        st.fatal = m.error; st.needName = /nome/i.test(m.error);
+        ws.onclose = null; ws.close(); render();
+      } else toast(m.error);
+    }
+  };
+  ws.onclose = () => {
+    st.conn = 'off'; render();
+    if (!st.fatal) setTimeout(connect, (st.backoff = Math.min(st.backoff * 2, 8000)));
+  };
+}
+setInterval(() => { if (st.ws?.readyState === 1) st.ws.send('{"t":"ping"}'); }, 25000);
+const send = (a) => {
+  if (st.ws?.readyState !== 1) { toast('Connessione in corso…'); return; }
+  st.ws.send(JSON.stringify({ t: 'act', a }));
+};
+
+function onState(v) {
+  const prevAction = st.v?.phase?.action;
+  st.v = v;
+  const ph = v.phase;
+  const key = `${ph.type}|${ph.step?.key || ''}|${ph.stage || ''}|${v.night}|${v.day}`;
+  if (key !== st.phaseKey) { st.phaseKey = key; st.sel = null; st.carcere = null; }
+
+  // voce ed effetti: solo il dispositivo "master", solo i cue nuovi
+  const maxSeq = v.cues.length ? v.cues[v.cues.length - 1].seq : 0;
+  if (st.lastCue == null) {
+    st.lastCue = maxSeq;
+  } else if (maxSeq > st.lastCue) {
+    for (const c of v.cues) if (c.seq > st.lastCue && isAudioMaster()) playCue(c);
+    st.lastCue = maxSeq;
+  }
+  if (isAudioMaster()) {
+    if (NIGHT_PHASES.has(ph.type)) audio.setAmbience('night');
+    else if (['lobby'].includes(ph.type)) audio.setAmbience(null);
+    else audio.setAmbience('day');
+  } else audio.setAmbience(null);
+
+  // vibrazione quando tocca a te di notte (hai gli occhi chiusi!)
+  if (ph.action && !prevAction && navigator.vibrate) navigator.vibrate([120, 80, 120]);
+  if (ph.type !== 'lobby') keepAwake();
+  render();
+}
+
+function playCue(c) {
+  if (c.key === 'notte') audio.fx('chime');
+  if (c.key === 'step:lupi:apri') audio.fx('howl');
+  if (c.key.startsWith('alba')) audio.fx('bell');
+  if (c.key === 'voto1' || c.key === 'voto2') audio.fx('drum');
+  if (c.key === 'rogo') audio.fx('fire');
+  if (c.key.startsWith('fine')) audio.fx('bell');
+  audio.say(c);
+}
+
+async function keepAwake() {
+  if (st.wake || !('wakeLock' in navigator)) return;
+  try {
+    st.wake = await navigator.wakeLock.request('screen');
+    st.wake.addEventListener('release', () => { st.wake = null; });
+  } catch { /* */ }
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && st.v && st.v.phase.type !== 'lobby') keepAwake(); });
+
+// ---------- render ----------
+function render() {
+  const v = st.v;
+  const nightUI = !!v && NIGHT_PHASES.has(v.phase.type);
+  document.body.classList.toggle('night', nightUI);
+  document.querySelector('meta[name=theme-color]').content = nightUI ? '#2B2645' : '#FFF4E8';
+  if (!st.code) { $app.innerHTML = homeView(); return; }
+  if (st.fatal || st.needName) { $app.innerHTML = joinView(); return; }
+  if (!v) { $app.innerHTML = `<div class="big-center"><div class="logo">${logoSvg()}</div><p class="muted">Mi collego al villaggio…</p></div>`; return; }
+  let body;
+  if (v.isMaster && v.phase.type !== 'lobby') body = masterView();
+  else body = ({
+    lobby: lobbyView, reveal: revealView, night: nightView, dawn: dawnView, discussion: discussionView,
+    vote1: vote1View, defense: defenseView, vote2: vote2View, execution: executionView, end: endView,
+  }[v.phase.type] || (() => ''))();
+  $app.innerHTML = header() + body + dock() + sheet();
+  if (v.phase.type === 'lobby') drawQr();
+  tickTimers();
+}
+
+function logoSvg() {
+  return `<svg viewBox="0 0 100 100"><circle cx="50" cy="50" r="46" fill="#E9E0FB"/><circle cx="46" cy="42" r="20" fill="#FFF4D6"/><circle cx="55" cy="36" r="17" fill="#E9E0FB"/><path d="M12 82 L28 58 L38 70 L50 50 L62 68 L72 58 L88 82 Q50 100 12 82 Z" fill="#BFE0D0"/><circle cx="76" cy="26" r="2" fill="#F2C94C"/><circle cx="24" cy="30" r="1.5" fill="#F2C94C"/></svg>`;
+}
+
+const PHASE_TITLE = {
+  lobby: 'Il villaggio si riunisce', reveal: 'La tua carta', night: 'Notte', dawn: 'Alba', discussion: 'Il dibattito',
+  vote1: 'Prima votazione', defense: 'I sospettati', vote2: 'Il rogo', execution: 'Il rogo', end: 'Fine della partita',
+};
+
+function header() {
+  const v = st.v; const ph = v.phase;
+  let title = PHASE_TITLE[ph.type] || '';
+  if (ph.type === 'night') title = `Notte ${v.night}`;
+  if (['discussion', 'vote1', 'defense', 'vote2', 'execution'].includes(ph.type)) title = `Giorno ${v.day} · ${PHASE_TITLE[ph.type]}`;
+  const timer = ph.endsAt ? `<span class="timer" data-ends="${ph.endsAt}"></span>` : '';
+  const dot = `<span class="status-dot ${st.conn === 'on' ? '' : 'off'}" title="${st.conn === 'on' ? 'Connesso' : 'Riconnessione…'}"></span>`;
+  return `<div class="top"><div class="title"><div class="phase-title">${esc(title)}</div><div class="muted" style="font-size:14px">Stanza ${esc(v.code)} ${dot}</div></div>${timer}</div>`;
+}
+
+function dock() {
+  const v = st.v;
+  const inGame = v.phase.type !== 'lobby' && v.me;
+  const btns = [];
+  if (inGame) btns.push(`<button class="btn-ghost" data-a="sheet" data-s="card">La mia carta</button>`);
+  if (inGame) btns.push(`<button class="btn-ghost" data-a="sheet" data-s="diary">Diario${v.me.notes.length ? ` · ${v.me.notes.length}` : ''}</button>`);
+  btns.push(`<button class="btn-ghost" data-a="sheet" data-s="audio">${isAudioMaster() ? 'Voce: qui' : 'Audio'}</button>`);
+  if (v.phase.type === 'lobby' || v.isMaster) btns.push(`<button class="btn-ghost" data-a="sheet" data-s="rules">Ruoli</button>`);
+  return `<nav class="dock">${btns.join('')}</nav>`;
+}
+
+// ---------- home / ingresso ----------
+function homeView() {
+  return `<div class="logo">${logoSvg()}<h1>Lupus in Fabula</h1><div class="subtitle">Il villaggio di Tabula ti aspetta</div></div>
+  <div class="panel stack">
+    <div><label class="field" for="nm">Il tuo nome</label><input id="nm" type="text" maxlength="18" autocomplete="nickname" value="${esc(st.name)}" placeholder="Fispa"></div>
+    <button class="btn-primary btn-block" data-a="create">Crea una stanza</button>
+  </div>
+  <div class="spacer"></div>
+  <div class="panel stack">
+    <div><label class="field" for="cd">Hai un codice?</label><input id="cd" class="code" type="text" maxlength="4" autocapitalize="characters" placeholder="ABCD"></div>
+    <button class="btn-mint btn-block" data-a="enter">Entra</button>
+  </div>
+  <p class="muted center" style="margin-top:18px;font-size:14px">Da ${MIN_PLAYERS} a ${MAX_PLAYERS} giocatori, ognuno col proprio telefono. Nessuna registrazione.</p>`;
+}
+
+function joinView() {
+  const fatalOnly = st.fatal && !st.needName;
+  return `<div class="logo">${logoSvg()}<h2>Stanza ${esc(st.code)}</h2></div>
+  <div class="panel stack">
+    ${st.fatal ? `<p class="center" style="color:var(--danger)">${esc(st.fatal)}</p>` : ''}
+    ${fatalOnly ? '' : `<div><label class="field" for="nm">Il tuo nome</label><input id="nm" type="text" maxlength="18" value="${esc(st.name)}" placeholder="Il tuo nome"></div>
+    <button class="btn-primary btn-block" data-a="join">Entra nel villaggio</button>`}
+    <button class="btn-ghost btn-block" data-a="home">Torna all'inizio</button>
+  </div>`;
+}
+
+// ---------- lobby ----------
+function lobbyView() {
+  const v = st.v; const s = v.settings;
+  const gamers = v.players.length - (s.master === 'umano' ? 1 : 0);
+  const link = `${location.origin}/${v.code}`;
+  const deck = Object.entries(v.deckPreview || {}).map(([r, n]) => `<span class="chip ${roleTeam(r)}">${n > 1 ? `${n}× ` : ''}${esc(ROLES[r].name)}</span>`).join('');
+  let html = `<div class="panel center stack">
+    <div class="muted">Codice stanza</div>
+    <div style="font-size:44px;font-weight:600;letter-spacing:.25em">${esc(v.code)}</div>
+    <div class="qr" id="qr"></div>
+    <div class="row" style="justify-content:center"><button class="btn-mint btn-small" data-a="share" data-link="${esc(link)}">Condividi il link</button></div>
+  </div><div class="spacer"></div>
+  <div class="panel"><h3>Al tavolo (${v.players.length})</h3><div class="players">${v.players.map((p) => `
+    <${v.isHost && p.id !== v.you ? `button data-a="kickask" data-id="${p.id}"` : 'div'} class="pl ${p.connected ? '' : 'off'}">
+      ${p.isHost ? '<span class="tag">host</span>' : ''}${av(p)}<span class="nm">${esc(p.name)}${p.id === v.you ? ' (tu)' : ''}</span>
+    </${v.isHost && p.id !== v.you ? 'button' : 'div'}>`).join('')}</div></div>
+  <div class="spacer"></div>
+  <div class="panel"><h3>Il mazzo</h3><div class="deck">${deck || '<span class="muted">Servono giocatori</span>'}</div>
+    <p class="muted" style="font-size:14px">${s.mode === 'estesa' ? 'Le figure si aggiungono in automatico in base al numero di giocatori.' : s.mode === 'base' ? 'Solo carte base: lupi, veggente, prostituta, medium e contadini.' : 'Scegli tu lupi e figure speciali.'}</p></div>
+  <div class="spacer"></div>`;
+  if (v.isHost) html += settingsPanel(s) + `<div class="spacer"></div>
+    <button class="btn-primary btn-block" data-a="start" ${gamers < MIN_PLAYERS ? 'disabled' : ''}>${gamers < MIN_PLAYERS ? `Servono almeno ${MIN_PLAYERS} giocatori (${gamers})` : `Inizia la partita · ${gamers} giocatori`}</button>
+    <p class="muted center" style="font-size:14px">Tocca un giocatore per espellerlo.</p>`;
+  else html += `<div class="panel center"><p>In attesa che l'host avvii la partita…</p><p class="muted" style="font-size:14px">Tieni il telefono a portata di mano: di notte vibrerà quando tocca a te.</p></div>`;
+  return html;
+}
+
+function seg(name, value, opts) {
+  return `<div class="seg">${opts.map(([val, label]) => `<button class="${String(value) === String(val) ? 'on' : ''}" data-a="set" data-k="${name}" data-v="${val}">${label}</button>`).join('')}</div>`;
+}
+
+function settingsPanel(s) {
+  const specials = SPECIAL_ORDER.flat();
+  const chosen = new Set(s.specials || []);
+  let custom = '';
+  if (s.mode === 'personalizzata') {
+    custom = `<div class="toggle"><span>Lupi</span><div class="row"><button class="icon-btn" data-a="lupi" data-d="-1">−</button><b>${s.lupi ?? 'auto'}</b><button class="icon-btn" data-a="lupi" data-d="1">+</button></div></div>
+    <div style="padding:8px 0"><div class="muted" style="font-size:14px;margin-bottom:6px">Figure speciali</div><div class="deck">${specials.map((k) => `<button class="chip ${chosen.has(k) ? roleTeam(k) : ''}" style="min-height:0;${chosen.has(k) ? '' : 'opacity:.55'}" data-a="special" data-k="${k}">${esc(ROLES[k].name)}</button>`).join('')}</div>
+    <p class="muted" style="font-size:13px">Giulietta e Romeo, Duca e Duchessa entrano solo in coppia. I posti rimasti sono Contadini.</p></div>`;
+  }
+  const opt = (k, vals) => `<select data-a="setsel" data-k="${k}">${vals.map(([v, l]) => `<option value="${v}" ${s[k] === v ? 'selected' : ''}>${l}</option>`).join('')}</select>`;
+  return `<div class="panel"><h3>Impostazioni</h3>
+    <div class="toggle" style="display:block"><div class="muted" style="font-size:14px;margin-bottom:6px">Modalità</div>${seg('mode', s.mode, [['base', 'Base'], ['estesa', 'Estesa'], ['personalizzata', 'Su misura']])}</div>
+    ${custom}
+    <div class="toggle" style="display:block"><div class="muted" style="font-size:14px;margin-bottom:6px">Master</div>${seg('master', s.master, [['virtuale', 'Virtuale (voce)'], ['umano', 'Lo faccio io']])}</div>
+    <div class="toggle" style="display:block"><div class="muted" style="font-size:14px;margin-bottom:6px">I lupi vincono quando</div>${seg('winRule', s.winRule, [['tutti', 'Restano solo loro'], ['parita', 'Pareggiano i numeri']])}</div>
+    <div class="toggle" style="display:block"><div class="muted" style="font-size:14px;margin-bottom:6px">Voti</div>${seg('votePublic', s.votePublic, [['true', 'Palesi'], ['false', 'Segreti']])}</div>
+    <div class="toggle"><span>Dibattito</span><div style="width:140px">${opt('discussionSec', [[60, '1 min'], [120, '2 min'], [180, '3 min'], [300, '5 min'], [600, '10 min']])}</div></div>
+    <div class="toggle"><span>Turno notturno</span><div style="width:140px">${opt('nightActSec', [[30, '30 s'], [45, '45 s'], [60, '60 s'], [90, '90 s']])}</div></div>
+    <div class="toggle"><span>Votazione</span><div style="width:140px">${opt('voteSec', [[45, '45 s'], [60, '60 s'], [90, '90 s'], [120, '2 min']])}</div></div>
+    <div class="toggle"><span>Difesa</span><div style="width:140px">${opt('defenseSec', [[20, '20 s'], [30, '30 s'], [45, '45 s'], [60, '60 s']])}</div></div>
+  </div>`;
+}
+
+async function drawQr() {
+  const el = document.getElementById('qr');
+  if (!el) return;
+  if (!drawQr.lib) {
+    try { drawQr.lib = (await import('./vendor/qrcode.mjs')).default; } catch { el.classList.add('hidden'); return; }
+  }
+  const q = drawQr.lib(0, 'M');
+  q.addData(`${location.origin}/${st.v.code}`); q.make();
+  const target = document.getElementById('qr');
+  if (target) target.innerHTML = q.createSvgTag({ cellSize: 4, margin: 0, scalable: true });
+}
+
+// ---------- carta ----------
+function cardBlock() {
+  const me = st.v.me;
+  if (!me) return '';
+  const extra = [];
+  if (st.revealed && me.alive && me.allies?.length) extra.push(`Il tuo branco: <b>${me.allies.map(nameOf).join(', ')}</b>`);
+  if (st.revealed && me.alive && me.partner) extra.push(`Conosci: <b>${nameOf(me.partner)}</b>`);
+  if (st.revealed && me.role !== me.origRole) extra.push(`Prima eri: ${esc(ROLES[me.origRole].name)}`);
+  return `<div class="card-wrap" data-hold="1"><div class="card ${st.revealed ? 'on' : ''}">${cardBack()}${cardFront(me.role)}</div></div>
+    <p class="center muted" style="min-height:1.5em;font-size:15px">${extra.join('<br>') || (st.revealed ? 'Lascia per nascondere' : '')}</p>`;
+}
+
+function revealView() {
+  const ph = st.v.phase;
+  return `${cardBlock()}
+    <button class="btn-primary btn-block" data-a="ready" ${ph.iAmReady ? 'disabled' : ''}>${ph.iAmReady ? 'Fatto, aspettiamo gli altri' : 'Ho visto la mia carta'}</button>
+    <p class="center muted">${ph.readyCount} su ${ph.total} pronti</p>`;
+}
+
+// ---------- notte ----------
+const ASK = {
+  lupi: 'Scegliete la vittima', veggente: 'Chi vuoi scrutare?', medium: 'Quale spirito interroghi?',
+  prostituta: 'Chi proteggi stanotte?', guardia: 'Chi proteggi stanotte?', angelo: 'Chi custodisci?',
+  copiatore: 'Chi vuoi copiare?', bastonato: 'Chi credi sia un lupo?', assassino: 'Chi colpisci?',
+  cacciatore: 'A chi spari?', gufo: 'Chi gufi?', avvocato: 'Chi difendi domani?', censuratore: 'Chi zittisci domani?',
+  zombie: 'Chi infetti?',
+};
+
+function moonSvg() {
+  return `<svg class="moon" viewBox="0 0 100 100" aria-hidden="true"><circle cx="50" cy="50" r="34" fill="#FFF4D6"/><circle cx="64" cy="40" r="30" fill="#2B2645"/><circle cx="22" cy="20" r="1.8" fill="#FFF4D6"/><circle cx="84" cy="74" r="1.4" fill="#E9E0FB"/></svg>`;
+}
+
+function nightView() {
+  const v = st.v; const ph = v.phase;
+  const label = ph.step ? `Si sveglia: ${esc(ph.step.label)}` : 'Il villaggio si addormenta';
+  if (ph.action) return `<p class="center muted">${label}</p>` + actionView(ph.action);
+  const dead = v.me && !v.me.alive;
+  // la risposta di stanotte (Veggente, Medium, Copiatore, Lupo bastonato) resta visibile
+  const ans = !dead ? lastNoteTonight() : null;
+  return `<div class="big-center">${moonSvg()}
+    ${ans ? `<div class="answer" style="margin-bottom:14px">${esc(ans)}</div>` : ''}
+    <h2>${dead ? 'Sei uno spirito' : 'Occhi chiusi'}</h2>
+    <p class="muted">${dead ? 'Resta in silenzio e non rivelare nulla.' : ans ? 'Memorizzala, poi chiudi gli occhi. La trovi anche nel Diario.' : 'Il telefono vibrerà quando sarà il tuo momento.'}</p>
+    <p class="muted" style="margin-top:20px">${label}</p></div>`;
+}
+
+function targetGrid(ids, { selected, counts } = {}) {
+  return `<div class="players">${ids.map((id) => {
+    const p = P(id); if (!p) return '';
+    const c = counts?.[id];
+    return `<button class="pl ${selected === id ? 'sel' : ''} ${p.alive ? '' : 'dead'}" data-a="pick" data-id="${id}">${av(p)}<span class="nm">${esc(p.name)}</span>${c ? `<span class="votes">${c}</span>` : ''}</button>`;
+  }).join('')}</div>`;
+}
+
+function lastNoteTonight() {
+  const n = st.v.me?.notes || [];
+  const last = n[n.length - 1];
+  return last && last.night === st.v.night ? last.text : null;
+}
+
+function actionView(a) {
+  const v = st.v;
+  const done = a.mine && a.step !== 'lupi' && a.step !== 'amanti';
+  if (done) {
+    const ans = ['veggente', 'medium', 'copiatore', 'bastonato'].includes(a.step) ? lastNoteTonight() : null;
+    return `<div class="panel stack center">${ans ? `<div class="answer">${esc(ans)}</div>` : '<h3>Fatto</h3>'}
+      <p class="muted">Chiudi gli occhi quando il master te lo dice.</p></div>`;
+  }
+  if (a.kind === 'ack') {
+    return `<div class="panel stack center"><h3>Vi riconoscete</h3><p>${a.see.map(nameOf).join(', ')}</p>
+      <button class="btn-primary btn-block" data-a="night" data-c='{"ok":true}'>Ok</button></div>`;
+  }
+  if (a.kind === 'casa') {
+    const mine = a.mine?.casa; const his = a.partnerChoice?.casa;
+    const b = (k, l) => `<button class="${mine === k ? 'btn-primary' : 'btn-ghost'} btn-block" data-a="night" data-c='{"casa":"${k}"}'>${l}</button>`;
+    return `<div class="panel stack"><h3>Dove dormite stanotte?</h3><p>Sei con <b>${a.see.map(nameOf).join('')}</b>.</p>
+      ${b('giulietta', 'A casa di Giulietta')}${b('romeo', 'A casa di Romeo')}
+      <p class="muted center">${his ? `L'altro ha scelto: casa di ${his === 'romeo' ? 'Romeo' : 'Giulietta'}` : 'In attesa dell\'altro…'}</p></div>`;
+  }
+  if (a.kind === 'segreto') {
+    return `<div class="panel stack"><h3>Domani i voti saranno…</h3>
+      <button class="btn-primary btn-block" data-a="night" data-c='{"segreto":true}'>Segreti</button>
+      <button class="btn-ghost btn-block" data-a="night" data-c='{"segreto":false}'>Palesi</button></div>`;
+  }
+  if (a.kind === 'carcere') {
+    if (a.prisoner && st.carcere !== 'sostituisci') {
+      return `<div class="panel stack"><h3>Il tuo prigioniero: ${nameOf(a.prisoner)}</h3>
+        <button class="btn-rose btn-block" data-a="night" data-c='{"op":"uccidi"}'>Giustizialo</button>
+        <button class="btn-mint btn-block" data-a="night" data-c='{"op":"libera"}'>Liberalo</button>
+        <button class="btn-ghost btn-block" data-a="carcere" data-op="sostituisci">Sostituiscilo con un altro</button>
+        <button class="btn-ghost btn-block" data-a="night" data-c='{"op":"nulla"}'>Tienilo in cella</button></div>`;
+    }
+    const op = a.prisoner ? 'sostituisci' : 'imprigiona';
+    return `<div class="panel stack"><h3>${a.prisoner ? 'Chi metti in cella al suo posto?' : 'Chi imprigioni?'}</h3>
+      ${targetGrid(a.targets, { selected: st.sel })}
+      <button class="btn-primary btn-block" data-a="confirmCarcere" data-op="${op}" ${st.sel ? '' : 'disabled'}>Conferma</button>
+      <button class="btn-ghost btn-block" data-a="night" data-c='{"op":"nulla"}'>Nessuno</button></div>`;
+  }
+  // bersaglio
+  let counts = null; let packLine = '';
+  if (a.step === 'lupi') {
+    counts = {};
+    for (const [id, c] of Object.entries(a.packChoices)) if (c?.target) counts[c.target] = (counts[c.target] || 0) + 1;
+    for (const k of Object.keys(counts)) counts[k] = '🐺'.repeat(counts[k]);
+    const others = a.pack.filter((id) => id !== v.you);
+    packLine = `<p class="muted center">${others.length ? `Il tuo branco: <b>${others.map(nameOf).join(', ')}</b>. Dovete scegliere la stessa vittima.` : 'Sei l\'unico lupo rimasto.'}</p>`;
+  }
+  const sel = st.sel ?? a.mine?.target ?? null;
+  return `<div class="panel stack"><h3 class="center">${esc(ASK[a.step] || 'Scegli')}</h3>${packLine}
+    ${a.targets.length ? targetGrid(a.targets, { selected: sel, counts }) : '<p class="center muted">Nessuno da scegliere.</p>'}
+    <button class="btn-primary btn-block" data-a="confirmTarget" ${sel ? '' : 'disabled'}>${a.step === 'lupi' && a.mine ? 'Cambia scelta' : 'Conferma'}</button>
+    <button class="btn-ghost btn-block" data-a="night" data-c='{"pass":true}'>Nessuno stanotte</button></div>`;
+}
+
+// ---------- giorno ----------
+function dawnView() {
+  const d = st.v.phase.died || [];
+  return `<div class="big-center"><svg class="moon" viewBox="0 0 100 100" aria-hidden="true"><circle cx="50" cy="62" r="26" fill="#FFD68A"/><path d="M10 62 H90" stroke="#E8B4A0" stroke-width="3"/><path d="M50 20 v10 M24 32 l6 6 M76 32 l-6 6" stroke="#FFD68A" stroke-width="4" stroke-linecap="round"/></svg>
+    <h2>${d.length ? (d.length === 1 ? 'Stanotte è morto' : 'Stanotte sono morti') : 'Stanotte nessuno è morto'}</h2>
+    ${d.length ? `<div class="players" style="max-width:360px;margin:14px auto">${d.map((id) => `<div class="pl dead">${av(P(id))}<span class="nm">${nameOf(id)}</span></div>`).join('')}</div>` : '<p class="muted">Il villaggio tira un sospiro di sollievo.</p>'}
+    ${st.v.me && !st.v.me.alive && d.includes(st.v.you) ? '<p><b>Sei tu.</b> Da ora resti in silenzio: non puoi parlare né mostrare la carta.</p>' : ''}</div>`;
+}
+
+function aliveGrid(opts = {}) {
+  const ps = st.v.players.filter((p) => !p.isMaster);
+  return `<div class="players">${ps.map((p) => `<div class="pl ${p.alive ? '' : 'dead'} ${p.connected ? '' : 'off'}">${av(p)}<span class="nm">${esc(p.name)}</span>${opts.tag?.(p) || ''}</div>`).join('')}</div>`;
+}
+
+function discussionView() {
+  const v = st.v; const ph = v.phase;
+  const meAlive = v.me?.alive;
+  return `<div class="panel stack">
+    <p>Discutete: chi di voi nasconde il lupo? Si può dichiarare il proprio ruolo, ma non mostrare la carta.</p>
+    ${ph.censured ? `<p class="muted">${nameOf(ph.censured)} oggi è stato zittito: non potrà votare.</p>` : ''}
+    ${aliveGrid()}
+    ${meAlive ? `<button class="${ph.iAmReady ? 'btn-mint' : 'btn-primary'} btn-block" data-a="ready">${ph.iAmReady ? 'Pronto a votare ✓' : 'Sono pronto a votare'}</button>` : '<p class="center muted">Sei uno spirito: ascolta in silenzio.</p>'}
+    <p class="center muted">${ph.readyCount} su ${ph.aliveCount} pronti · si vota quando sono pronti più della metà</p></div>`;
+}
+
+function voteBody(candidates, title) {
+  const v = st.v; const ph = v.phase;
+  const can = ph.eligible.includes(v.you);
+  let why = '';
+  if (!can) why = !v.me?.alive ? 'Sei uno spirito: non voti.' : ph.censured === v.you ? 'Sei stato censurato: oggi non voti.' : 'Sei tra i sospettati: non voti.';
+  return `<div class="panel stack"><h3 class="center">${title}</h3>
+    ${can ? targetGrid(candidates, { selected: ph.myVote }) : `<p class="center">${why}</p>`}
+    ${can && ph.myVote ? `<p class="center">Hai votato <b>${nameOf(ph.myVote)}</b>. Puoi cambiare finché non votano tutti.</p>` : ''}
+    <p class="center muted">${ph.votedCount} su ${ph.eligible.length} hanno votato${ph.secret ? ' · voto segreto' : ''}</p></div>`;
+}
+
+function vote1View() {
+  const v = st.v;
+  const c = v.players.filter((p) => p.alive && !p.isMaster && p.id !== v.you).map((p) => p.id);
+  return voteBody(c, 'Chi mandi al rogo?');
+}
+
+function tallyBlock(vt, ids) {
+  if (!vt) return '';
+  const t = vt.tally || {};
+  const rows = (ids || Object.keys(t)).filter((id) => t[id] || ids).sort((a, b) => (t[b] || 0) - (t[a] || 0)).map((id) => {
+    const who = !vt.secret && vt.votes ? Object.entries(vt.votes).filter(([, x]) => x === id).map(([k]) => nameOf(k)).join(', ') : '';
+    return `<div class="row" style="padding:6px 0;border-bottom:1px dashed var(--line)"><b class="grow">${nameOf(id)}</b><span>${t[id] || 0} ${(t[id] || 0) === 1 ? 'voto' : 'voti'}</span></div>${who ? `<div class="muted" style="font-size:13px;margin:-2px 0 6px">da ${who}</div>` : ''}`;
+  }).join('');
+  return `<div class="panel"><h3>Voti</h3>${rows || '<p class="muted">Nessun voto</p>'}${vt.secret ? '<p class="muted" style="font-size:13px">Voto segreto: si vedono solo i totali.</p>' : ''}</div>`;
+}
+
+function defenseView() {
+  const v = st.v; const ph = v.phase;
+  const mine = ph.nominees.includes(v.you);
+  return `<div class="panel center stack"><h3>Salgono al rogo</h3>
+    <div class="players" style="max-width:300px;margin:0 auto">${ph.nominees.map((id) => `<div class="pl">${av(P(id), 56)}<span class="nm">${nameOf(id)}</span></div>`).join('')}</div>
+    ${ph.owlNote ? `<p class="muted">Il gufo ha portato al rogo ${nameOf(ph.owlNote.in)} al posto di ${nameOf(ph.owlNote.out)}.</p>` : ''}
+    ${mine ? `<p>Hai pochi istanti per difenderti.</p><button class="btn-primary btn-block" data-a="ready" ${ph.iAmReady ? 'disabled' : ''}>${ph.iAmReady ? 'Fatto' : 'Ho finito di parlare'}</button>` : '<p class="muted">Ascolta la loro difesa.</p>'}
+  </div><div class="spacer"></div>${tallyBlock(ph.vote1)}`;
+}
+
+function vote2View() {
+  const ph = st.v.phase;
+  return voteBody(ph.nominees, 'Chi brucia sul rogo?');
+}
+
+function executionView() {
+  const ph = st.v.phase;
+  const me = ph.eliminated === st.v.you;
+  return `<div class="big-center"><svg class="moon" viewBox="0 0 100 100" aria-hidden="true"><path d="M50 14 Q66 36 60 50 Q72 44 70 30 Q86 52 74 74 Q64 90 50 90 Q36 90 26 74 Q14 52 30 30 Q28 44 40 50 Q34 36 50 14 Z" fill="#FFB997"/><path d="M50 50 Q60 62 56 74 Q54 84 50 84 Q46 84 44 74 Q40 62 50 50 Z" fill="#FCEBA8"/></svg>
+    <h2>${nameOf(ph.eliminated)} brucia sul rogo</h2>
+    ${ph.tie ? '<p class="muted">Parità: ha deciso la sorte.</p>' : ''}
+    ${me ? '<p><b>Sei tu.</b> Da ora resti in silenzio.</p>' : '<p class="muted">La sua carta resta segreta fino alla fine.</p>'}</div>${tallyBlock(ph.vote2, ph.nominees)}`;
+}
+
+// ---------- fine ----------
+const WIN_TITLE = { villaggio: 'Vince il villaggio!', lupi: 'Vincono i lupi!', zombie: 'Vince lo Zombie!', pareggio: 'Parità' };
+
+function endView() {
+  const v = st.v; const r = v.phase.result;
+  const winners = new Set(r.winners || []);
+  const meWin = winners.has(v.you);
+  const ps = v.players.filter((p) => !p.isMaster);
+  const solo = (r.winners || []).filter((id) => ['matto', 'scemo', 'demone', 'cieco'].includes(P(id)?.role));
+  return `<div class="banner ${r.winner}"><h2>${WIN_TITLE[r.winner]}</h2>${v.me ? `<p>${meWin ? 'Hai vinto!' : 'Hai perso.'}</p>` : ''}
+    ${solo.length ? `<p style="font-size:15px">Vincono anche: ${solo.map((id) => `${nameOf(id)} (${esc(ROLES[P(id).role].name)})`).join(', ')}</p>` : ''}</div>
+    <div class="spacer"></div>
+    <div class="players">${ps.map((p) => `<div class="pl ${p.alive ? '' : 'dead'} ${winners.has(p.id) ? 'win' : ''}">
+      ${roleArt(p.role, 46)}<span class="nm"><b>${esc(p.name)}</b></span><span class="votes">${esc(ROLES[p.role].name)}${p.role !== p.origRole ? `<br>(era ${esc(ROLES[p.origRole].name)})` : ''}</span></div>`).join('')}</div>
+    <div class="spacer"></div>
+    <div class="panel"><h3>Cos'è successo</h3><div class="log">${(v.log || []).map((l) => `<div><span class="muted">${l.day ? `G${l.day}` : `N${l.night}`}</span> ${esc(l.text)}</div>`).join('')}</div></div>
+    <div class="spacer"></div>
+    ${v.isHost ? '<button class="btn-primary btn-block" data-a="newgame">Nuova partita con gli stessi giocatori</button>' : '<p class="center muted">L\'host può avviare una nuova partita.</p>'}`;
+}
+
+// ---------- master umano ----------
+function masterView() {
+  const v = st.v; const ph = v.phase;
+  const ps = v.players.filter((p) => !p.isMaster);
+  let now = '';
+  if (ph.type === 'night') {
+    const ms = ph.masterStep;
+    now = ph.stage === 'intro' ? '<p>Di\' a tutti di chiudere gli occhi.</p>'
+      : ms ? `<p><b>${esc(STEP_LABEL[ms.key])}</b> · ${ph.stage === 'act' ? (ms.real ? 'svegli, stanno scegliendo' : 'nessuno attivo: fai una pausa credibile') : 'chiedi di richiudere gli occhi'}</p>
+        ${ms.actors.map((id) => `<p>${nameOf(id)}: ${choiceText(ms.choices[id])}</p>`).join('')}` : '';
+  } else if (ph.type === 'vote1' || ph.type === 'vote2') {
+    now = `<p>${ph.votedCount} su ${ph.eligible.length} hanno votato</p>${Object.entries(ph.masterVotes || {}).map(([a, b]) => `<div class="muted" style="font-size:14px">${nameOf(a)} → ${nameOf(b)}</div>`).join('')}`;
+  } else if (ph.type === 'defense') now = `<p>Sospettati: ${ph.nominees.map(nameOf).join(' e ')}</p>`;
+  else if (ph.type === 'dawn') now = `<p>Morti stanotte: ${(ph.died || []).map(nameOf).join(', ') || 'nessuno'}</p>`;
+  else if (ph.type === 'execution') now = `<p>Al rogo: ${nameOf(ph.eliminated)}</p>`;
+  else if (ph.type === 'end') return endView();
+  const mi = v.masterInfo || {};
+  return `<div class="panel stack"><h3>Sei il master</h3>${now}
+    ${ph.type !== 'end' ? '<button class="btn-primary btn-block" data-a="avanti">Avanti</button>' : ''}</div>
+    <div class="spacer"></div>
+    <div class="players">${ps.map((p) => `<div class="pl ${p.alive ? '' : 'dead'}">${roleArt(p.role, 40)}<span class="nm"><b>${esc(p.name)}</b></span><span class="votes">${esc(ROLES[p.role].name)}${mi.prisoner === p.id ? ' · in cella' : ''}${(mi.infected || []).includes(p.id) ? ' · infetto' : ''}</span></div>`).join('')}</div>
+    <div class="spacer"></div>
+    <div class="panel"><h3>Registro</h3><div class="log">${(v.log || []).slice().reverse().map((l) => `<div><span class="muted">${l.day ? `G${l.day}` : `N${l.night}`}</span> ${esc(l.text)}</div>`).join('')}</div></div>`;
+}
+
+function choiceText(c) {
+  if (!c) return '<span class="muted">sta scegliendo…</span>';
+  if (c.pass) return 'nessuno';
+  if (c.target) return `→ ${nameOf(c.target)}${c.op ? ` (${c.op})` : ''}`;
+  if (c.op) return c.op;
+  if (c.casa) return `casa di ${c.casa}`;
+  if (typeof c.segreto === 'boolean') return c.segreto ? 'voti segreti' : 'voti palesi';
+  return 'ok';
+}
+
+// ---------- fogli ----------
+function sheet() {
+  if (!st.sheet) return '';
+  const v = st.v;
+  let inner = '';
+  if (st.sheet === 'card') inner = `<h3>La tua carta</h3>${cardBlock()}`;
+  else if (st.sheet === 'diary') {
+    const n = v.me?.notes || [];
+    inner = `<h3>Diario</h3><p class="muted" style="font-size:14px">Solo tu vedi queste note.</p>${n.length ? n.slice().reverse().map((x) => `<div class="note"><div class="when">${x.day ? `Giorno ${x.day}` : `Notte ${x.night}`}</div>${esc(x.text)}</div>`).join('') : '<p class="muted">Ancora niente.</p>'}`;
+  } else if (st.sheet === 'audio') {
+    const p = audio.prefs;
+    const sw = (k, on, label, sub) => `<div class="toggle"><div><div>${label}</div>${sub ? `<div class="muted" style="font-size:13px">${sub}</div>` : ''}</div><button class="sw ${on ? 'on' : ''}" data-a="pref" data-k="${k}" aria-label="${label}"></button></div>`;
+    inner = `<h3>Audio</h3>
+      ${sw('master', isAudioMaster(), 'Questo telefono fa da master', 'Voce, musica ed effetti escono solo da qui. Mettilo al centro del tavolo.')}
+      ${sw('voice', p.voice, 'Voce del master')}
+      ${sw('ambient', p.ambient, 'Ambienti (notte e giorno)')}
+      ${sw('fx', p.fx, 'Effetti speciali', 'Ululati, campana, tamburo, fuoco')}
+      <div class="toggle" style="display:block"><div class="muted" style="font-size:14px;margin-bottom:6px">Voce</div>${seg('voiceMode', p.voiceMode, [['browser', 'Del telefono'], ['mp3', 'Registrata']]).replaceAll('data-a="set"', 'data-a="vmode"')}
+        <p class="muted" style="font-size:13px">"Registrata" usa i file mp3 in /voice/ se presenti, altrimenti torna alla voce del telefono.</p></div>
+      <div class="toggle"><span>Volume</span><input type="range" min="0" max="1" step="0.05" value="${p.volume}" data-a="vol" style="width:150px"></div>
+      <button class="btn-mint btn-block" data-a="testvoice">Prova la voce</button>`;
+  } else if (st.sheet === 'rules') {
+    const keys = Object.keys(ROLES);
+    inner = `<h3>I personaggi</h3>${keys.map((k) => `<div class="row" style="align-items:flex-start;padding:8px 0;border-bottom:1px dashed var(--line)">${roleArt(k, 44)}<div><b>${esc(ROLES[k].name)}</b> <span class="chip ${roleTeam(k)}">${{ villaggio: 'Villaggio', lupi: 'Lupi', solo: 'Solitario' }[roleTeam(k)]}</span><div style="font-size:14px">${esc(ROLES[k].desc)}</div></div></div>`).join('')}`;
+  } else if (st.sheet.startsWith('kick:')) {
+    const id = st.sheet.slice(5);
+    inner = `<h3>${nameOf(id)}</h3><button class="btn-rose btn-block" data-a="kick" data-id="${id}">Espelli dalla stanza</button><div class="spacer"></div><button class="btn-ghost btn-block" data-a="makehost" data-id="${id}">Rendi host</button>`;
+  }
+  return `<div class="sheet-bg" data-a="closesheet"><div class="sheet" data-stop="1">${inner}<div class="spacer"></div><button class="btn-ghost btn-block" data-a="closesheet">Chiudi</button></div></div>`;
+}
+
+// ---------- eventi ----------
+const handlers = {
+  async create() {
+    const nm = document.getElementById('nm').value.trim();
+    if (!nm) return toast('Scrivi il tuo nome');
+    st.name = nm; localStorage.setItem('lupus:name', nm);
+    try {
+      const r = await fetch('/api/new', { method: 'POST' });
+      const { code } = await r.json();
+      go(code);
+    } catch { toast('Impossibile creare la stanza'); }
+  },
+  enter() {
+    const nm = document.getElementById('nm').value.trim();
+    const cd = document.getElementById('cd').value.trim().toUpperCase();
+    if (!nm) return toast('Scrivi il tuo nome');
+    if (!/^[A-Z]{4}$/.test(cd)) return toast('Il codice ha 4 lettere');
+    st.name = nm; localStorage.setItem('lupus:name', nm);
+    go(cd);
+  },
+  join() {
+    const nm = document.getElementById('nm').value.trim();
+    if (!nm) return toast('Scrivi il tuo nome');
+    st.name = nm; localStorage.setItem('lupus:name', nm);
+    st.fatal = null; st.needName = false; render(); connect();
+  },
+  home() { history.pushState({}, '', '/'); st.code = null; st.fatal = null; st.needName = false; st.v = null; render(); },
+  share(d) {
+    const link = d.link;
+    if (navigator.share) navigator.share({ title: 'Lupus in Fabula', text: 'Vieni a giocare a Lupus!', url: link }).catch(() => {});
+    else navigator.clipboard?.writeText(link).then(() => toast('Link copiato'));
+  },
+  set(d) {
+    let val = d.v;
+    if (val === 'true') val = true; else if (val === 'false') val = false;
+    send({ type: 'settings', settings: { [d.k]: val } });
+  },
+  lupi(d) {
+    const s = st.v.settings;
+    const cur = s.lupi ?? 2;
+    send({ type: 'settings', settings: { lupi: Math.max(1, Math.min(10, cur + Number(d.d))) } });
+  },
+  special(d) {
+    const cur = new Set(st.v.settings.specials || []);
+    const pairs = { giulietta: 'romeo', romeo: 'giulietta', duca: 'duchessa', duchessa: 'duca' };
+    const on = !cur.has(d.k);
+    for (const k of [d.k, pairs[d.k]].filter(Boolean)) on ? cur.add(k) : cur.delete(k);
+    send({ type: 'settings', settings: { specials: [...cur] } });
+  },
+  start() { audio.unlock(); send({ type: 'start' }); },
+  ready() { send({ type: 'ready' }); },
+  pick(d) {
+    const ph = st.v.phase;
+    if (ph.type === 'vote1' || ph.type === 'vote2') { send({ type: 'vote', target: d.id }); return; }
+    st.sel = d.id; render();
+  },
+  confirmTarget() {
+    if (!st.sel && !st.v.phase.action?.mine?.target) return;
+    send({ type: 'night', choice: { target: st.sel || st.v.phase.action.mine.target } });
+  },
+  confirmCarcere(d) { if (st.sel) send({ type: 'night', choice: { op: d.op, target: st.sel } }); },
+  carcere(d) { st.carcere = d.op; st.sel = null; render(); },
+  night(d) { send({ type: 'night', choice: JSON.parse(d.c) }); },
+  avanti() { send({ type: 'avanti' }); },
+  newgame() { send({ type: 'newgame' }); },
+  sheet(d) { st.sheet = d.s; st.revealed = false; render(); },
+  closesheet(d, el, e) { if (e.target.closest('[data-stop]') && el.classList.contains('sheet-bg')) return; st.sheet = null; st.revealed = false; render(); },
+  kickask(d) { st.sheet = `kick:${d.id}`; render(); },
+  kick(d) { send({ type: 'kick', target: d.id }); st.sheet = null; render(); },
+  makehost(d) { send({ type: 'host', target: d.id }); st.sheet = null; render(); },
+  pref(d) {
+    const k = d.k;
+    if (k === 'master') audio.setPref('master', !isAudioMaster());
+    else audio.setPref(k, !audio.prefs[k]);
+    audio.unlock();
+    if (k === 'master' && !isAudioMaster()) { audio.stopVoice(); audio.setAmbience(null); }
+    render();
+  },
+  vmode(d) { audio.setPref('voiceMode', d.v); render(); },
+  testvoice() { audio.unlock(); audio.testVoice(); },
+};
+
+$app.addEventListener('click', (e) => {
+  const el = e.target.closest('[data-a]');
+  if (!el) return;
+  const a = el.dataset.a;
+  if (a === 'closesheet' && el.classList.contains('sheet-bg') && e.target.closest('[data-stop]')) return;
+  if (['setsel', 'vol'].includes(a)) return;
+  if (el.disabled) return;
+  const h = handlers[a];
+  if (h) h(el.dataset, el, e);
+});
+$app.addEventListener('change', (e) => {
+  const el = e.target;
+  if (el.dataset?.a === 'setsel') send({ type: 'settings', settings: { [el.dataset.k]: Number(el.value) } });
+});
+$app.addEventListener('input', (e) => {
+  const el = e.target;
+  if (el.dataset?.a === 'vol') audio.setPref('volume', Number(el.value));
+});
+$app.addEventListener('keydown', (e) => {
+  if (e.key !== 'Enter') return;
+  if (e.target.id === 'nm' || e.target.id === 'cd') {
+    const btn = $app.querySelector('[data-a="join"], [data-a="enter"], [data-a="create"]');
+    if (e.target.id === 'cd') handlers.enter(); else if (btn) btn.click();
+  }
+});
+
+// carta: si vede solo finché il dito preme
+$app.addEventListener('pointerdown', (e) => {
+  if (e.target.closest('[data-hold]')) { e.preventDefault(); st.revealed = true; render(); }
+});
+const hide = () => { if (st.revealed) { st.revealed = false; render(); } };
+document.addEventListener('pointerup', hide);
+document.addEventListener('pointercancel', hide);
+window.addEventListener('blur', hide);
+document.addEventListener('contextmenu', (e) => { if (e.target.closest('[data-hold]')) e.preventDefault(); });
+
+// primo tocco: sblocca l'audio (iOS lo richiede)
+document.addEventListener('pointerdown', () => audio.unlock(), { once: true });
+
+// timer
+function tickTimers() {
+  for (const el of document.querySelectorAll('[data-ends]')) {
+    const left = Number(el.dataset.ends) - nowS();
+    el.textContent = fmt(left);
+    el.classList.toggle('low', left < 10000);
+  }
+}
+setInterval(tickTimers, 250);
+
+function go(code) {
+  history.pushState({}, '', `/${code}`);
+  st.code = code; st.v = null; st.fatal = null; st.lastCue = null;
+  render(); connect();
+}
+window.addEventListener('popstate', () => { st.code = codeFromPath(); if (st.ws) { st.ws.onclose = null; st.ws.close(); } st.v = null; render(); if (st.code) connect(); });
+
+render();
+if (st.code) {
+  if (!st.name && !localStorage.getItem(`lupus:token:${st.code}`)) { st.needName = true; render(); } else connect();
+}

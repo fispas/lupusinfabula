@@ -1,0 +1,929 @@
+// Motore di Lupus in Fabula. Puro, deterministico (rng con seme nello stato), serializzabile in JSON.
+// API: createGame, join, setConnected, act, tick, nextDeadline, viewFor
+
+import { ROLES, composeDeck, deckSummary, MIN_PLAYERS, MAX_PLAYERS } from './roles.js';
+import { STEP_LABEL } from './voice.js';
+
+export const DEFAULT_SETTINGS = {
+  mode: 'estesa',          // 'base' | 'estesa' | 'personalizzata'
+  lupi: null,              // solo personalizzata
+  specials: null,          // solo personalizzata: array di chiavi
+  master: 'virtuale',      // 'virtuale' | 'umano' (l'host fa il master e non gioca)
+  winRule: 'tutti',        // 'tutti' (regolamento) | 'parita'
+  votePublic: true,        // voti palesi (lo Scrutatore può renderli segreti)
+  revealSec: 60,
+  nightActSec: 60,
+  discussionSec: 180,
+  voteSec: 90,
+  defenseSec: 45,
+};
+
+const T = { intro: 7, gap: 4, fakeMin: 5, fakeMax: 10, dawn: 11, sospetti: 6, execution: 9 };
+const MAX_DAYS = 40;
+
+// ---------- rng ----------
+function rnd(s) {
+  let t = (s.rng = (s.rng + 0x6d2b79f5) >>> 0);
+  t = Math.imul(t ^ (t >>> 15), t | 1);
+  t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+}
+const rint = (s, a, b) => a + Math.floor(rnd(s) * (b - a + 1));
+function shuffle(s, arr) {
+  const a = arr.slice();
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = Math.floor(rnd(s) * (i + 1));
+    [a[i], a[j]] = [a[j], a[i]];
+  }
+  return a;
+}
+
+// ---------- helpers ----------
+const P = (s, id) => s.players.find((p) => p.id === id);
+const gamers = (s) => s.players.filter((p) => !p.isMaster);
+const alive = (s) => gamers(s).filter((p) => p.alive);
+const aliveRole = (s, r) => alive(s).filter((p) => p.role === r);
+const isMasterUmano = (s) => s.settings.master === 'umano';
+const names = (list) => {
+  const n = list.map((p) => p.name);
+  return n.length <= 1 ? n.join('') : `${n.slice(0, -1).join(', ')} e ${n[n.length - 1]}`;
+};
+function note(p, text, g) {
+  p.notes.push({ night: g ? g.night : 0, day: g ? g.day : 0, text });
+}
+function cue(s, key, vars = {}) {
+  s.cueSeq += 1;
+  s.cues.push({ seq: s.cueSeq, key, vars, variant: rint(s, 0, 2), at: s.now });
+  if (s.cues.length > 40) s.cues.shift();
+}
+function log(s, text, secret = true) {
+  s.log.push({ night: s.game?.night || 0, day: s.game?.day || 0, text, secret });
+}
+
+// ---------- creazione / lobby ----------
+export function createGame({ code, seed = 1, now = 0 }) {
+  return {
+    v: 1, code, rng: seed >>> 0, now, created: now,
+    settings: { ...DEFAULT_SETTINGS },
+    players: [], nextId: 1, hostId: null,
+    phase: { type: 'lobby' },
+    game: null, cues: [], cueSeq: 0, log: [],
+  };
+}
+
+const AVATARS = 12;
+
+export function join(s, { token, name }, now = s.now) {
+  s.now = now;
+  if (!token || typeof token !== 'string' || token.length < 8) return { error: 'Token non valido' };
+  const existing = s.players.find((p) => p.token === token);
+  if (existing) {
+    if (name && s.phase.type === 'lobby') existing.name = cleanName(name) || existing.name;
+    existing.connected = true;
+    return { ok: true, pid: existing.id };
+  }
+  if (s.phase.type !== 'lobby') return { error: 'La partita è già iniziata' };
+  const nm = cleanName(name);
+  if (!nm) return { error: 'Scegli un nome' };
+  if (s.players.some((p) => p.name.toLowerCase() === nm.toLowerCase())) return { error: 'Nome già usato' };
+  const maxSeats = MAX_PLAYERS + (isMasterUmano(s) ? 1 : 0);
+  if (s.players.length >= maxSeats) return { error: 'Stanza piena' };
+  const p = newPlayer(s, token, nm);
+  s.players.push(p);
+  if (!s.hostId) s.hostId = p.id;
+  return { ok: true, pid: p.id };
+}
+
+function newPlayer(s, token, name) {
+  const used = new Set(s.players.map((p) => p.avatar));
+  let avatar = 0;
+  for (let i = 0; i < AVATARS; i++) if (!used.has(i)) { avatar = i; break; }
+  return {
+    id: `p${s.nextId++}`, token, name, avatar, connected: true, isMaster: false,
+    alive: true, role: null, origRole: null, pack: false, everPack: false,
+    joinPending: false, notes: [], hits: 0,
+    deathCause: null, deathNight: null, deathDay: null,
+  };
+}
+
+function cleanName(n) {
+  return String(n || '').replace(/[\u0000-\u001f<>]/g, '').trim().slice(0, 18);
+}
+
+export function setConnected(s, pid, on) {
+  const p = P(s, pid);
+  if (p) p.connected = on;
+}
+
+// ---------- azioni ----------
+export function act(s, pid, a, now = s.now) {
+  s.now = now;
+  const p = P(s, pid);
+  if (!p) return { error: 'Giocatore sconosciuto' };
+  if (!a || typeof a.type !== 'string') return { error: 'Azione non valida' };
+  const ph = s.phase;
+  const isHost = s.hostId === pid;
+
+  switch (a.type) {
+    case 'settings': {
+      if (!isHost || ph.type !== 'lobby') return { error: 'Solo l\'host, in lobby' };
+      applySettings(s, a.settings || {});
+      return { ok: true };
+    }
+    case 'kick': {
+      if (!isHost || ph.type !== 'lobby') return { error: 'Solo l\'host, in lobby' };
+      if (a.target === pid) return { error: 'Non puoi espellerti' };
+      s.players = s.players.filter((x) => x.id !== a.target);
+      return { ok: true };
+    }
+    case 'leave': {
+      if (ph.type !== 'lobby') return { error: 'Partita in corso' };
+      s.players = s.players.filter((x) => x.id !== pid);
+      if (s.hostId === pid) s.hostId = s.players[0]?.id || null;
+      return { ok: true };
+    }
+    case 'host': {
+      // passa l'host a un altro (solo l'host)
+      if (!isHost || !P(s, a.target)) return { error: 'Non consentito' };
+      s.hostId = a.target;
+      return { ok: true };
+    }
+    case 'start': {
+      if (!isHost || ph.type !== 'lobby') return { error: 'Solo l\'host può iniziare' };
+      return start(s);
+    }
+    case 'newgame': {
+      if (!isHost || ph.type !== 'end') return { error: 'Solo l\'host, a fine partita' };
+      toLobby(s);
+      return { ok: true };
+    }
+    case 'ready':
+      return actReady(s, p);
+    case 'night':
+      return actNight(s, p, a.choice);
+    case 'vote':
+      return actVote(s, p, a.target);
+    case 'avanti': {
+      if (!(isMasterUmano(s) && p.isMaster)) return { error: 'Solo il master' };
+      if (['lobby', 'end'].includes(ph.type)) return { error: 'Niente da saltare' };
+      ph.endsAt = s.now;
+      tick(s, s.now);
+      return { ok: true };
+    }
+    default:
+      return { error: 'Azione sconosciuta' };
+  }
+}
+
+function applySettings(s, inc) {
+  const st = s.settings;
+  if (['base', 'estesa', 'personalizzata'].includes(inc.mode)) st.mode = inc.mode;
+  if (['virtuale', 'umano'].includes(inc.master)) st.master = inc.master;
+  if (['tutti', 'parita'].includes(inc.winRule)) st.winRule = inc.winRule;
+  if (typeof inc.votePublic === 'boolean') st.votePublic = inc.votePublic;
+  if (inc.lupi === null || (Number.isInteger(inc.lupi) && inc.lupi >= 1 && inc.lupi <= 10)) st.lupi = inc.lupi;
+  if (inc.specials === null || Array.isArray(inc.specials)) st.specials = inc.specials ? inc.specials.filter((k) => ROLES[k]).slice(0, 40) : null;
+  const clamp = (v, a, b) => (Number.isFinite(v) ? Math.max(a, Math.min(b, Math.round(v))) : undefined);
+  for (const [k, a, b] of [['revealSec', 15, 300], ['nightActSec', 15, 120], ['discussionSec', 30, 900], ['voteSec', 20, 300], ['defenseSec', 10, 180]]) {
+    const v = clamp(inc[k], a, b);
+    if (v !== undefined) st[k] = v;
+  }
+}
+
+export function previewDeck(s) {
+  const n = gamers(s).length - (isMasterUmano(s) ? 1 : 0);
+  if (n < 1) return [];
+  return composeDeck(n, { mode: s.settings.mode, lupi: s.settings.lupi, specials: s.settings.specials });
+}
+
+function start(s) {
+  // master umano: l'host non gioca
+  for (const p of s.players) p.isMaster = isMasterUmano(s) && p.id === s.hostId;
+  const ps = gamers(s);
+  if (ps.length < MIN_PLAYERS) return { error: `Servono almeno ${MIN_PLAYERS} giocatori` };
+  if (ps.length > MAX_PLAYERS) return { error: `Massimo ${MAX_PLAYERS} giocatori` };
+  const deck = shuffle(s, composeDeck(ps.length, { mode: s.settings.mode, lupi: s.settings.lupi, specials: s.settings.specials }));
+  ps.forEach((p, i) => {
+    Object.assign(p, {
+      alive: true, role: deck[i], origRole: deck[i], pack: !!ROLES[deck[i]].pack, joinPending: false,
+      notes: [], hits: 0, deathCause: null, deathNight: null, deathDay: null,
+    });
+    p.everPack = p.pack;
+  });
+  s.log = [];
+  s.game = {
+    night: 0, day: 0, deck: deckSummary(deck), deckRoles: [...new Set(deck)],
+    prisoner: null, houses: 'giulietta', infected: [], soloWins: [],
+    today: null, result: null, nightData: null, demonWin: null,
+  };
+  for (const p of ps) log(s, `${p.name}: ${ROLES[p.role].name}`);
+  s.phase = { type: 'reveal', endsAt: s.now + s.settings.revealSec * 1000, ready: {} };
+  cue(s, 'benvenuto');
+  return { ok: true };
+}
+
+function toLobby(s) {
+  for (const p of s.players) {
+    Object.assign(p, { isMaster: false, alive: true, role: null, origRole: null, pack: false, everPack: false, notes: [], joinPending: false });
+  }
+  s.game = null;
+  s.phase = { type: 'lobby' };
+  s.log = [];
+}
+
+// ---------- pronto ----------
+function actReady(s, p) {
+  const ph = s.phase;
+  if (ph.type === 'reveal') {
+    if (p.isMaster) return { error: 'Il master non gioca' };
+    ph.ready[p.id] = true;
+    if (gamers(s).every((x) => ph.ready[x.id])) ph.endsAt = s.now;
+  } else if (ph.type === 'discussion') {
+    if (!p.alive || p.isMaster) return { error: 'Non puoi' };
+    ph.ready[p.id] = !ph.ready[p.id];
+    const n = alive(s).filter((x) => ph.ready[x.id]).length;
+    if (n > alive(s).length / 2) ph.endsAt = s.now;
+  } else if (ph.type === 'defense') {
+    if (!ph.nominees.includes(p.id)) return { error: 'Solo i sospettati' };
+    ph.ready[p.id] = true;
+    if (ph.nominees.every((id) => ph.ready[id] || !P(s, id).alive)) ph.endsAt = s.now;
+  } else return { error: 'Non ora' };
+  tick(s, s.now);
+  return { ok: true };
+}
+
+// ---------- notte ----------
+const STEP_ORDER = [
+  'duchi', 'amanti', 'copiatore', 'bastonato', 'carceriere', 'prostituta', 'guardia', 'angelo',
+  'lupi', 'assassino', 'cacciatore', 'veggente', 'medium', 'gufo', 'avvocato', 'censuratore',
+  'zombie', 'scrutatore',
+];
+
+function stepEnabled(s, key) {
+  const g = s.game;
+  const has = (r) => g.deckRoles.includes(r);
+  switch (key) {
+    case 'duchi': return g.night === 1 && has('duca') && has('duchessa');
+    case 'amanti': return has('giulietta') && has('romeo');
+    case 'carceriere': return g.night >= 2 && has('carceriere');
+    case 'medium': return has('medium') && gamers(s).some((p) => !p.alive);
+    case 'scrutatore': return has('scrutatore') && g.night >= 2 && g.night % 2 === 0;
+    case 'lupi': return true;
+    default: return has(key);
+  }
+}
+
+function stepActors(s, key) {
+  switch (key) {
+    case 'duchi': return alive(s).filter((p) => p.role === 'duca' || p.role === 'duchessa');
+    case 'amanti': {
+      const l = alive(s).filter((p) => p.role === 'giulietta' || p.role === 'romeo');
+      return l.length === 2 ? l : [];
+    }
+    case 'copiatore': return aliveRole(s, 'copiatore');
+    case 'bastonato': return aliveRole(s, 'bastonato').filter((p) => !p.pack);
+    case 'lupi': return alive(s).filter((p) => p.pack);
+    default: return aliveRole(s, key);
+  }
+}
+
+function startNight(s) {
+  const g = s.game;
+  g.night += 1;
+  // il criceto attaccato entra nel branco
+  for (const p of alive(s)) if (p.joinPending) { p.pack = true; p.everPack = true; p.joinPending = false; note(p, 'Da stanotte ti svegli con il branco.', g); }
+  g.nightData = {
+    wolfTarget: null, protections: {}, kills: [], jailKill: null, deadAtStart: gamers(s).filter((p) => !p.alive).map((p) => p.id),
+    choices: {}, voided: [],
+  };
+  const keys = STEP_ORDER.filter((k) => stepEnabled(s, k));
+  s.phase = { type: 'night', steps: keys.map((key) => ({ key, actors: [], real: false, choices: {} })), idx: -1, stage: 'intro', endsAt: s.now + T.intro * 1000 };
+  cue(s, 'notte');
+}
+
+function beginStep(s) {
+  const ph = s.phase;
+  const st = ph.steps[ph.idx];
+  const actors = stepActors(s, st.key);
+  st.actors = actors.map((p) => p.id);
+  st.real = actors.length > 0;
+  ph.stage = 'act';
+  ph.endsAt = s.now + (st.real ? s.settings.nightActSec * 1000 : rint(s, T.fakeMin, T.fakeMax) * 1000);
+  cue(s, `step:${st.key}:apri`);
+}
+
+function endStep(s) {
+  const ph = s.phase;
+  const st = ph.steps[ph.idx];
+  finalizeStep(s, st);
+  ph.stage = 'gap';
+  ph.endsAt = s.now + T.gap * 1000;
+  cue(s, `step:${st.key}:chiudi`);
+}
+
+function isJailed(s, id) { return s.game.prisoner === id; }
+
+function stepTargets(s, p, key) {
+  const others = alive(s).filter((x) => x.id !== p.id).map((x) => x.id);
+  switch (key) {
+    case 'lupi': return alive(s).filter((x) => !x.pack).map((x) => x.id);
+    case 'prostituta': return alive(s).map((x) => x.id);
+    case 'medium': return gamers(s).filter((x) => !x.alive).map((x) => x.id);
+    case 'zombie': return others.filter((id) => !s.game.infected.includes(id));
+    case 'duchi': case 'amanti': case 'scrutatore': return [];
+    default: return others;
+  }
+}
+
+function actNight(s, p, choice) {
+  const ph = s.phase;
+  if (ph.type !== 'night' || ph.stage !== 'act') return { error: 'Non è il tuo momento' };
+  const st = ph.steps[ph.idx];
+  if (!st.actors.includes(p.id) || !p.alive) return { error: 'Non è il tuo momento' };
+  if (st.choices[p.id] && st.key !== 'lupi' && st.key !== 'amanti') return { error: 'Hai già scelto' };
+  const c = choice || {};
+  const g = s.game;
+  const jailed = isJailed(s, p.id);
+  const targets = stepTargets(s, p, st.key);
+
+  if (c.pass) {
+    st.choices[p.id] = { pass: true };
+  } else if (st.key === 'duchi') {
+    st.choices[p.id] = { ok: true };
+  } else if (st.key === 'amanti') {
+    if (!['giulietta', 'romeo'].includes(c.casa)) return { error: 'Scegli una casa' };
+    st.choices[p.id] = { casa: c.casa };
+  } else if (st.key === 'scrutatore') {
+    if (typeof c.segreto !== 'boolean') return { error: 'Scegli' };
+    st.choices[p.id] = { segreto: c.segreto };
+  } else if (st.key === 'carceriere') {
+    const op = c.op;
+    if (op === 'nulla') st.choices[p.id] = { op };
+    else if (op === 'imprigiona' || op === 'sostituisci') {
+      if (op === 'imprigiona' && g.prisoner) return { error: 'Hai già un prigioniero' };
+      if (op === 'sostituisci' && !g.prisoner) return { error: 'Nessun prigioniero' };
+      if (!targets.includes(c.target) || c.target === g.prisoner) return { error: 'Bersaglio non valido' };
+      st.choices[p.id] = { op, target: c.target };
+      g.prisoner = c.target;
+      log(s, `Carceriere ${p.name} imprigiona ${P(s, c.target).name}`);
+    } else if (op === 'uccidi' || op === 'libera') {
+      if (!g.prisoner) return { error: 'Nessun prigioniero' };
+      st.choices[p.id] = { op, target: g.prisoner };
+      if (op === 'uccidi') { g.nightData.jailKill = g.prisoner; log(s, `Carceriere ${p.name} giustizia ${P(s, g.prisoner).name}`); }
+      else { log(s, `Carceriere ${p.name} libera ${P(s, g.prisoner).name}`); g.prisoner = null; }
+    } else return { error: 'Scegli un\'azione' };
+  } else {
+    if (!targets.includes(c.target)) return { error: 'Bersaglio non valido' };
+    st.choices[p.id] = { target: c.target };
+    immediateEffect(s, p, st.key, P(s, c.target), jailed);
+  }
+
+  // passo concluso?
+  const done = st.key === 'lupi'
+    ? st.actors.every((id) => st.choices[id]) && agreed(st)
+    : st.actors.every((id) => st.choices[id]);
+  if (done) { ph.endsAt = s.now; tick(s, s.now); }
+  return { ok: true };
+}
+
+// i lupi chiudono quando hanno scelto tutti la stessa vittima (o tutti passano)
+function agreed(st) {
+  const picks = st.actors.map((id) => st.choices[id]);
+  const t = picks.map((c) => (c.pass ? 'pass' : c.target));
+  return t.every((x) => x === t[0]);
+}
+
+function immediateEffect(s, p, key, t, jailed) {
+  const g = s.game;
+  const wolf = (x) => !!x.pack;
+  switch (key) {
+    case 'veggente':
+      if (jailed) note(p, 'Stanotte la tua visione è offuscata dalla nebbia.', g);
+      else note(p, `${t.name} ${wolf(t) ? 'È UN LUPO.' : 'non è un lupo.'}`, g);
+      log(s, `Veggente ${p.name} guarda ${t.name}${jailed ? ' (in cella)' : ''}`);
+      break;
+    case 'medium':
+      if (jailed) note(p, 'Stanotte gli spiriti tacciono.', g);
+      else note(p, `${t.name} ${t.everPack ? 'ERA UN LUPO.' : 'non era un lupo.'}`, g);
+      log(s, `Medium ${p.name} interroga ${t.name}`);
+      break;
+    case 'copiatore':
+      if (jailed) { note(p, 'Stanotte non riesci a copiare nessuno.', g); break; }
+      if (wolf(t)) {
+        p.role = 'lupo'; p.pack = true; p.everPack = true;
+        note(p, `${t.name} è un lupo: ora sei un Lupo mannaro e fai parte del branco.`, g);
+        log(s, `Copiatore ${p.name} copia il Lupo ${t.name}`);
+      } else if (t.role === 'veggente') {
+        p.role = 'veggente';
+        note(p, `${t.name} è il Veggente: ora sei un Veggente anche tu.`, g);
+        log(s, `Copiatore ${p.name} copia il Veggente ${t.name}`);
+      } else {
+        note(p, `${t.name} non è né un lupo né il Veggente.`, g);
+        log(s, `Copiatore ${p.name} prova ${t.name}: nulla`);
+      }
+      break;
+    case 'bastonato':
+      if (jailed) { note(p, 'Stanotte nulla accade.', g); break; }
+      if (wolf(t)) {
+        p.pack = true; p.everPack = true;
+        note(p, `${t.name} è un lupo: il branco ti accoglie, da stanotte ti svegli con loro.`, g);
+        log(s, `Lupo bastonato ${p.name} trova il lupo ${t.name} ed entra nel branco`);
+      } else {
+        note(p, `${t.name} non è un lupo.`, g);
+        log(s, `Lupo bastonato ${p.name} prova ${t.name}: non è un lupo`);
+      }
+      break;
+    default: break;
+  }
+}
+
+function finalizeStep(s, st) {
+  const g = s.game;
+  const nd = g.nightData;
+  nd.choices[st.key] = st.choices;
+  if (st.key === 'lupi') {
+    const votes = {};
+    for (const id of st.actors) {
+      const c = st.choices[id];
+      if (!c || c.pass || isJailed(s, id)) continue;
+      votes[c.target] = (votes[c.target] || 0) + 1;
+    }
+    const max = Math.max(0, ...Object.values(votes));
+    const top = Object.keys(votes).filter((k) => votes[k] === max);
+    nd.wolfTarget = top.length ? top[rint(s, 0, top.length - 1)] : null;
+    if (nd.wolfTarget) log(s, `I lupi scelgono ${P(s, nd.wolfTarget).name}`);
+    else log(s, 'I lupi non scelgono nessuno');
+  }
+  if (st.key === 'amanti') {
+    const last = Object.values(st.choices).filter((c) => c.casa).pop();
+    if (last) g.houses = last.casa;
+    else if (st.real) g.houses = 'giulietta';
+    if (st.real) log(s, `Giulietta e Romeo dormono a casa ${g.houses === 'romeo' ? 'di Romeo' : 'di Giulietta'}`);
+  }
+}
+
+// prima scelta valida del passo; chi è in cella agisce "a vuoto" senza saperlo
+function choiceOf(s, key) {
+  const ch = s.game.nightData.choices[key] || {};
+  for (const [id, c] of Object.entries(ch)) {
+    if (!c || c.pass || isJailed(s, id)) continue;
+    return { actor: P(s, id), ...c };
+  }
+  return null;
+}
+
+function resolveNight(s) {
+  const g = s.game;
+  const nd = g.nightData;
+  const deaths = new Map(); // id -> causa
+  const kill = (id, cause) => { if (!deaths.has(id)) deaths.set(id, cause); };
+  const nonPackAlive = alive(s).filter((p) => !p.pack);
+
+  const pros = choiceOf(s, 'prostituta');
+  const prosOk = pros && !(nonPackAlive.length === 1 && nonPackAlive[0].id === pros.actor.id);
+  const guard = choiceOf(s, 'guardia');
+  const angel = choiceOf(s, 'angelo');
+  const protectedByPros = (id) => prosOk && pros.target === id;
+
+  if (guard) {
+    const t = P(s, guard.target);
+    if (t.pack) { kill(guard.actor.id, 'guardia_lupo'); log(s, `La Guardia ${guard.actor.name} protegge un lupo e muore`); }
+  }
+  if (angel) {
+    const t = P(s, angel.target);
+    if (t.pack) { kill(angel.actor.id, 'angelo_lupo'); log(s, `L'Angelo ${angel.actor.name} indica un lupo e viene ucciso`); }
+  }
+
+  // contagio dello zombie (prima di valutare l'attacco allo zombie)
+  const zomb = choiceOf(s, 'zombie');
+  if (zomb && !g.infected.includes(zomb.target)) { g.infected.push(zomb.target); log(s, `Lo Zombie ${zomb.actor.name} infetta ${P(s, zomb.target).name}`); }
+
+  // attacco dei lupi
+  const W = nd.wolfTarget ? P(s, nd.wolfTarget) : null;
+  let zombieAttacked = false;
+  if (W && W.alive) {
+    const saved = (why) => log(s, `${W.name} si salva (${why})`);
+    if (isJailed(s, W.id)) saved('è in cella');
+    else if (protectedByPros(W.id)) saved('protetto dalla Prostituta');
+    else if (guard && guard.target === W.id) saved('protetto dalla Guardia');
+    else if (angel && angel.target === W.id && !deaths.has(angel.actor.id)) {
+      kill(angel.actor.id, 'angelo'); log(s, `L'Angelo ${angel.actor.name} muore al posto di ${W.name}`);
+    } else if (W.role === 'criceto' && !W.pack) {
+      W.joinPending = true; saved('è il Criceto mannaro: entrerà nel branco');
+      note(W, 'I lupi ti hanno attaccato, ma sei sopravvissuto: dalla prossima notte entri nel branco.', g);
+    } else if (W.role === 'cappuccetto' && W.hits < 1) {
+      W.hits += 1; saved('Cappuccetto Rosso, primo attacco');
+    } else if (W.role === 'zombie') {
+      zombieAttacked = true; // muore solo se stanotte completa il contagio
+    } else if ((W.role === 'giulietta' || W.role === 'romeo') && bothLoversAlive(s)) {
+      const host = g.houses; // casa in cui dormono
+      if (W.role !== host) saved('dormiva fuori casa');
+      else {
+        kill(W.id, 'lupi');
+        const other = alive(s).find((p) => p.role === (W.role === 'romeo' ? 'giulietta' : 'romeo'));
+        kill(other.id, 'amanti');
+        log(s, `${W.name} e ${other.name} muoiono insieme`);
+      }
+    } else {
+      kill(W.id, 'lupi');
+      if (W.role === 'demone' && g.night >= 4) { g.soloWins.push(W.id); log(s, `Il Demone ${W.name} si fa uccidere dai lupi e vince`); }
+    }
+  }
+
+  // assassino e cacciatore
+  for (const key of ['assassino', 'cacciatore']) {
+    const c = choiceOf(s, key);
+    if (!c) continue;
+    const t = P(s, c.target);
+    if (isJailed(s, t.id) || protectedByPros(t.id)) log(s, `${ROLES[key].name} ${c.actor.name} colpisce ${t.name}, che si salva`);
+    else { kill(t.id, key); log(s, `${ROLES[key].name} ${c.actor.name} uccide ${t.name}`); }
+  }
+
+  // carceriere giustiziere
+  if (nd.jailKill) {
+    const car = Object.keys(nd.choices.carceriere || {})[0];
+    if (car && P(s, car).alive) kill(nd.jailKill, 'carceriere');
+  }
+
+  // effetti per il giorno dopo
+  const owl = choiceOf(s, 'gufo');
+  const law = choiceOf(s, 'avvocato');
+  const cen = choiceOf(s, 'censuratore');
+  const scr = choiceOf(s, 'scrutatore');
+  if (owl) log(s, `Il Gufo ${owl.actor.name} gufa ${P(s, owl.target).name}`);
+  if (law) log(s, `L'Avvocato ${law.actor.name} difende ${P(s, law.target).name}`);
+  if (cen) log(s, `Il Censuratore ${cen.actor.name} zittisce ${P(s, cen.target).name}`);
+  if (scr) log(s, `Lo Scrutatore ${scr.actor.name} sceglie voti ${scr.segreto ? 'segreti' : 'palesi'}`);
+
+  // applica le morti
+  const died = [];
+  for (const [id, cause] of deaths) {
+    const p = P(s, id);
+    if (!p.alive) continue;
+    p.alive = false; p.deathCause = cause; p.deathNight = g.night;
+    died.push(p);
+  }
+
+  // zombie: contagio completato?
+  const z = alive(s).find((p) => p.role === 'zombie');
+  if (z) {
+    const others = alive(s).filter((p) => p.id !== z.id);
+    const complete = others.length > 0 && others.every((p) => g.infected.includes(p.id));
+    if (complete && zombieAttacked) {
+      z.alive = false; z.deathCause = 'lupi'; z.deathNight = g.night; died.push(z);
+      log(s, `Lo Zombie ${z.name} completa il contagio ma i lupi lo sbranano`);
+    } else if (complete) {
+      g.zombieWin = z.id;
+    }
+  }
+
+  g.today = {
+    owl: owl ? owl.target : null,
+    lawyer: law && !deaths.has(law.actor.id) ? law.target : null,
+    censured: cen && deaths.get(cen.actor.id) !== 'lupi' ? cen.target : null,
+    secret: scr ? scr.segreto : !s.settings.votePublic,
+  };
+  cleanupAfterDeaths(s);
+  return died;
+}
+
+function bothLoversAlive(s) {
+  return aliveRole(s, 'giulietta').length === 1 && aliveRole(s, 'romeo').length === 1;
+}
+
+function cleanupAfterDeaths(s) {
+  const g = s.game;
+  const car = gamers(s).find((p) => p.role === 'carceriere');
+  if (g.prisoner && (!P(s, g.prisoner)?.alive || !car || !car.alive)) g.prisoner = null;
+  // criceto / lupo bastonato rimasti soli con i lupi senza essere entrati nel branco
+  const np = alive(s).filter((p) => !p.pack);
+  if (np.length > 0 && np.every((p) => (p.role === 'criceto' || p.role === 'bastonato') && !p.joinPending)) {
+    for (const p of np) {
+      p.alive = false; p.deathCause = 'solo_coi_lupi'; p.deathNight = g.night;
+      log(s, `${p.name} resta solo con i lupi senza essere entrato nel branco e muore`);
+    }
+  }
+}
+
+function dawn(s) {
+  const g = s.game;
+  const died = resolveNight(s);
+  if (died.length === 0) cue(s, 'alba_nessuno');
+  else cue(s, died.length === 1 ? 'alba_morto' : 'alba_morti', { nomi: names(died), n_morti: String(died.length) });
+  const result = checkWin(s);
+  s.phase = { type: 'dawn', endsAt: s.now + T.dawn * 1000, died: died.map((p) => p.id), next: result ? 'end' : 'day' };
+  if (result) g.result = result;
+}
+
+// ---------- giorno ----------
+function startDay(s) {
+  const g = s.game;
+  g.day += 1;
+  if (g.day > MAX_DAYS) return endGame(s, { winner: 'pareggio', reason: 'Troppi giorni' });
+  if (!g.today) g.today = { owl: null, lawyer: null, censured: null, secret: !s.settings.votePublic };
+  const c = g.today.censured && P(s, g.today.censured);
+  if (c && c.alive) note(c, 'Oggi sei stato censurato: non puoi votare.', g);
+  s.phase = { type: 'discussion', endsAt: s.now + s.settings.discussionSec * 1000, ready: {} };
+  cue(s, 'dibattito');
+}
+
+function canVote(s, p) {
+  return p.alive && !p.isMaster && s.game.today.censured !== p.id;
+}
+
+function startVote1(s) {
+  const eligible = alive(s).filter((p) => canVote(s, p)).map((p) => p.id);
+  s.phase = { type: 'vote1', endsAt: s.now + s.settings.voteSec * 1000, votes: {}, eligible, secret: s.game.today.secret };
+  cue(s, 'voto1');
+}
+
+function actVote(s, p, target) {
+  const ph = s.phase;
+  if (ph.type !== 'vote1' && ph.type !== 'vote2') return { error: 'Non si vota ora' };
+  if (!ph.eligible.includes(p.id)) return { error: 'Non puoi votare' };
+  const valid = ph.type === 'vote1'
+    ? alive(s).some((x) => x.id === target && x.id !== p.id)
+    : ph.nominees.includes(target);
+  if (!valid) return { error: 'Voto non valido' };
+  ph.votes[p.id] = target;
+  if (ph.eligible.every((id) => ph.votes[id])) { ph.endsAt = s.now; tick(s, s.now); }
+  return { ok: true };
+}
+
+function tally(votes) {
+  const t = {};
+  for (const v of Object.values(votes)) t[v] = (t[v] || 0) + 1;
+  return t;
+}
+
+function finishVote1(s) {
+  const g = s.game;
+  const ph = s.phase;
+  const raw = tally(ph.votes);
+  const adj = { ...raw };
+  if (g.today.lawyer && adj[g.today.lawyer]) adj[g.today.lawyer] = Math.max(0, adj[g.today.lawyer] - 1);
+  const ranked = shuffle(s, alive(s).map((p) => p.id)).sort((a, b) => (adj[b] || 0) - (adj[a] || 0));
+  const nominees = ranked.slice(0, 2);
+  let owlNote = null;
+  const owl = g.today.owl && P(s, g.today.owl);
+  if (owl && owl.alive && !nominees.includes(owl.id) && nominees.length === 2) {
+    owlNote = { in: owl.id, out: nominees[1] };
+    nominees[1] = owl.id;
+  }
+  s.phase = {
+    type: 'defense', endsAt: s.now + (T.sospetti + s.settings.defenseSec) * 1000, nominees, ready: {},
+    vote1: { votes: ph.votes, tally: raw, secret: ph.secret }, owlNote,
+  };
+  if (owlNote) cue(s, 'gufo_rogo', { nome: P(s, owlNote.in).name, sostituito: P(s, owlNote.out).name });
+  cue(s, 'sospettati', { nomi: names(nominees.map((id) => P(s, id))) });
+}
+
+function startVote2(s) {
+  const prev = s.phase;
+  let eligible = alive(s).filter((p) => canVote(s, p) && !prev.nominees.includes(p.id)).map((p) => p.id);
+  if (eligible.length === 0) eligible = prev.nominees.filter((id) => canVote(s, P(s, id)));
+  s.phase = {
+    type: 'vote2', endsAt: s.now + s.settings.voteSec * 1000, votes: {}, eligible,
+    nominees: prev.nominees, secret: s.game.today.secret, vote1: prev.vote1, owlNote: prev.owlNote,
+  };
+  cue(s, 'voto2');
+}
+
+function finishVote2(s) {
+  const g = s.game;
+  const ph = s.phase;
+  const t = tally(ph.votes);
+  const max = Math.max(0, ...ph.nominees.map((id) => t[id] || 0));
+  const top = ph.nominees.filter((id) => (t[id] || 0) === max);
+  const elim = P(s, top[rint(s, 0, top.length - 1)]);
+  elim.alive = false; elim.deathCause = 'rogo'; elim.deathDay = g.day;
+  log(s, `${elim.name} (${ROLES[elim.role].name}) viene bruciato al rogo`, false);
+  if (elim.role === 'matto' || elim.role === 'scemo') g.soloWins.push(elim.id);
+  if (g.infected.includes(elim.id)) { /* resta nella lista, non conta più tra i vivi */ }
+  cleanupAfterDeaths(s);
+  g.today = null;
+  const result = checkWin(s);
+  if (result) g.result = result;
+  s.phase = {
+    type: 'execution', endsAt: s.now + T.execution * 1000, eliminated: elim.id, tie: top.length > 1,
+    vote2: { votes: ph.votes, tally: t, secret: ph.secret }, nominees: ph.nominees, next: result ? 'end' : 'night',
+  };
+  cue(s, 'rogo', { nome: elim.name });
+}
+
+// ---------- vittoria ----------
+function checkWin(s) {
+  const g = s.game;
+  if (g.zombieWin) return { winner: 'zombie' };
+  const al = alive(s);
+  const pack = al.filter((p) => p.pack);
+  const nonPack = al.filter((p) => !p.pack);
+  if (pack.length === 0) return { winner: 'villaggio' };
+  if (nonPack.length === 0) return { winner: 'lupi' };
+  if (nonPack.length === 1 && nonPack[0].role === 'cieco') return { winner: 'lupi', cieco: nonPack[0].id };
+  if (s.settings.winRule === 'parita' && pack.length >= nonPack.length) return { winner: 'lupi' };
+  return null;
+}
+
+function computeWinners(s, result) {
+  const g = s.game;
+  const ps = gamers(s);
+  let w = [];
+  if (result.winner === 'villaggio') w = ps.filter((p) => ROLES[p.role].team === 'villaggio');
+  else if (result.winner === 'lupi') w = ps.filter((p) => p.everPack || p.role === 'assassino' || p.role === 'cacciatore');
+  else if (result.winner === 'zombie') w = ps.filter((p) => p.id === g.zombieWin);
+  const ids = new Set(w.map((p) => p.id));
+  if (result.cieco) ids.add(result.cieco);
+  for (const id of g.soloWins) ids.add(id);
+  return [...ids];
+}
+
+function endGame(s, result) {
+  const g = s.game;
+  g.result = result;
+  result.winners = computeWinners(s, result);
+  s.phase = { type: 'end', result };
+  const k = { villaggio: 'fine_villaggio', lupi: 'fine_lupi', zombie: 'fine_zombie', pareggio: 'fine_pareggio' }[result.winner];
+  cue(s, k);
+}
+
+// ---------- tempo ----------
+export function nextDeadline(s) {
+  return s.phase.endsAt ?? null;
+}
+
+export function tick(s, now) {
+  s.now = now;
+  let changed = false;
+  for (let guard = 0; guard < 200; guard++) {
+    const ph = s.phase;
+    if (ph.endsAt == null || now < ph.endsAt) break;
+    changed = true;
+    advance(s);
+  }
+  return changed;
+}
+
+function advance(s) {
+  const ph = s.phase;
+  switch (ph.type) {
+    case 'reveal': return startNight(s);
+    case 'night': {
+      if (ph.stage === 'act') return endStep(s);
+      // intro o gap: passo successivo o alba
+      ph.idx += 1;
+      if (ph.idx >= ph.steps.length) return dawn(s);
+      return beginStep(s);
+    }
+    case 'dawn':
+      if (ph.next === 'end') return endGame(s, s.game.result);
+      return startDay(s);
+    case 'discussion': return startVote1(s);
+    case 'vote1': return finishVote1(s);
+    case 'defense': return startVote2(s);
+    case 'vote2': return finishVote2(s);
+    case 'execution':
+      if (ph.next === 'end') return endGame(s, s.game.result);
+      return startNight(s);
+    default:
+      ph.endsAt = null;
+  }
+}
+
+// ---------- vista per giocatore (nessuna fuga di informazioni) ----------
+export function viewFor(s, pid) {
+  const me = P(s, pid);
+  const g = s.game;
+  const ph = s.phase;
+  const master = !!(me && me.isMaster);
+  const ended = ph.type === 'end';
+  const seeAll = master || ended;
+
+  const players = s.players.map((p) => {
+    const o = { id: p.id, name: p.name, avatar: p.avatar, connected: p.connected, alive: p.alive, isHost: p.id === s.hostId, isMaster: p.isMaster };
+    if (seeAll && p.role) {
+      Object.assign(o, { role: p.role, origRole: p.origRole, pack: p.everPack, deathCause: p.deathCause });
+    }
+    return o;
+  });
+
+  const v = {
+    code: s.code, now: s.now, you: pid, isHost: s.hostId === pid, isMaster: master,
+    settings: s.settings, players, cues: s.cues.slice(-12),
+    phase: { type: ph.type, endsAt: ph.endsAt ?? null },
+  };
+
+  if (ph.type === 'lobby') {
+    const n = s.players.length - (isMasterUmano(s) ? 1 : 0);
+    v.deckPreview = n >= 1 ? deckSummary(composeDeck(Math.max(n, 1), { mode: s.settings.mode, lupi: s.settings.lupi, specials: s.settings.specials })) : {};
+    return v;
+  }
+
+  v.night = g.night; v.day = g.day; v.deck = g.deck;
+  if (me && me.role && !me.isMaster) {
+    v.me = {
+      role: me.role, origRole: me.origRole, alive: me.alive, pack: me.pack, notes: me.notes,
+      deathCause: me.alive ? null : me.deathCause,
+    };
+    if (me.alive) {
+      if (me.pack) v.me.allies = gamers(s).filter((p) => p.pack && p.id !== me.id).map((p) => p.id);
+      if (me.role === 'duca' || me.role === 'duchessa') v.me.partner = gamers(s).find((p) => p.id !== me.id && (p.role === 'duca' || p.role === 'duchessa'))?.id;
+      if (me.role === 'giulietta' || me.role === 'romeo') v.me.partner = gamers(s).find((p) => p.id !== me.id && (p.role === 'giulietta' || p.role === 'romeo'))?.id;
+      if (me.role === 'carceriere' && g.prisoner) v.me.prisoner = g.prisoner;
+    }
+  }
+
+  const P2 = v.phase;
+  switch (ph.type) {
+    case 'reveal':
+      P2.readyCount = Object.keys(ph.ready).length; P2.total = gamers(s).length;
+      P2.iAmReady = !!ph.ready[pid];
+      break;
+    case 'night': {
+      P2.stage = ph.stage;
+      const st = ph.idx >= 0 ? ph.steps[ph.idx] : null;
+      P2.step = st && ph.stage !== 'intro' ? { key: st.key, label: STEP_LABEL[st.key] } : null;
+      P2.stepIndex = ph.idx; P2.stepCount = ph.steps.length;
+      const iAct = !!(st && ph.stage === 'act' && me && me.alive && st.actors.includes(pid));
+      if (iAct) P2.action = actionFor(s, me, st);
+      // il timer del passo lo vedono solo chi agisce e il master: la durata dei passi "finti"
+      // (ruoli morti o assenti) non deve trapelare
+      if (ph.stage === 'act' && !iAct && !master) P2.endsAt = null;
+      if (master && st) P2.masterStep = { key: st.key, real: st.real, actors: st.actors, choices: st.choices };
+      break;
+    }
+    case 'dawn':
+      P2.died = ph.died;
+      break;
+    case 'discussion':
+      P2.readyCount = alive(s).filter((p) => ph.ready[p.id]).length; P2.aliveCount = alive(s).length;
+      P2.iAmReady = !!ph.ready[pid];
+      P2.censured = g.today?.censured || null;
+      break;
+    case 'vote1': case 'vote2':
+      P2.eligible = ph.eligible; P2.votedCount = Object.keys(ph.votes).length;
+      P2.myVote = ph.votes[pid] || null; P2.secret = ph.secret;
+      P2.censured = g.today?.censured || null;
+      if (ph.type === 'vote2') { P2.nominees = ph.nominees; P2.vote1 = pubVotes(ph.vote1); }
+      if (master) P2.masterVotes = ph.votes;
+      break;
+    case 'defense':
+      P2.nominees = ph.nominees; P2.vote1 = pubVotes(ph.vote1); P2.owlNote = ph.owlNote;
+      P2.iAmReady = !!ph.ready[pid];
+      break;
+    case 'execution':
+      P2.eliminated = ph.eliminated; P2.tie = ph.tie; P2.nominees = ph.nominees; P2.vote2 = pubVotes(ph.vote2);
+      break;
+    case 'end':
+      P2.result = ph.result;
+      v.log = s.log;
+      break;
+    default: break;
+  }
+  if (master) {
+    v.log = s.log;
+    v.masterInfo = g ? { prisoner: g.prisoner, infected: g.infected, houses: g.houses, today: g.today, soloWins: g.soloWins } : null;
+  }
+  return v;
+}
+
+function pubVotes(vt) {
+  if (!vt) return null;
+  return vt.secret ? { tally: vt.tally, secret: true } : { tally: vt.tally, votes: vt.votes, secret: false };
+}
+
+function actionFor(s, me, st) {
+  const g = s.game;
+  const a = { step: st.key, mine: st.choices[me.id] || null };
+  switch (st.key) {
+    case 'duchi':
+      a.kind = 'ack';
+      a.see = st.actors.filter((id) => id !== me.id);
+      break;
+    case 'amanti':
+      a.kind = 'casa';
+      a.see = st.actors.filter((id) => id !== me.id);
+      a.partnerChoice = st.choices[a.see[0]] || null;
+      break;
+    case 'scrutatore':
+      a.kind = 'segreto';
+      break;
+    case 'carceriere':
+      a.kind = 'carcere';
+      a.prisoner = g.prisoner;
+      a.targets = stepTargets(s, me, 'carceriere').filter((id) => id !== g.prisoner);
+      break;
+    case 'lupi':
+      a.kind = 'target';
+      a.targets = stepTargets(s, me, 'lupi');
+      a.pack = st.actors;
+      a.packChoices = Object.fromEntries(st.actors.map((id) => [id, st.choices[id] || null]));
+      a.canChange = true;
+      break;
+    default:
+      a.kind = 'target';
+      a.targets = stepTargets(s, me, st.key);
+      a.dead = st.key === 'medium';
+  }
+  return a;
+}

@@ -1,0 +1,9 @@
+{
+  "name": "Lupus in Fabula",
+  "short_name": "Lupus",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#FFF4E8",
+  "theme_color": "#FFF4E8",
+  "icons": [{ "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml" }]
+}

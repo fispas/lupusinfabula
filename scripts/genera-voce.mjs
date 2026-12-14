@@ -1,0 +1,89 @@
+#!/usr/bin/env node
+// Genera gli mp3 del master virtuale in public/voice/ a partire dal copione (public/engine/voice.js).
+// Uso:
+//   node scripts/genera-voce.mjs                 (chiede provider, chiave e voce)
+//   PROVIDER=elevenlabs ELEVEN_API_KEY=... ELEVEN_VOICE_ID=... node scripts/genera-voce.mjs
+//   PROVIDER=azure AZURE_KEY=... AZURE_REGION=westeurope AZURE_VOICE=it-IT-DiegoNeural node scripts/genera-voce.mjs
+// Opzioni: --force rigenera anche i file già presenti, --solo=chiave filtra per chiave (es. --solo=notte)
+
+import { mkdir, writeFile, access } from 'node:fs/promises';
+import { createInterface } from 'node:readline/promises';
+import { stdin, stdout, env, argv, exit } from 'node:process';
+import { fileURLToPath } from 'node:url';
+import path from 'node:path';
+import { allRecordableLines } from '../public/engine/voice.js';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const OUT = path.join(ROOT, 'public', 'voice');
+const force = argv.includes('--force');
+const only = (argv.find((a) => a.startsWith('--solo=')) || '').slice(7);
+
+const rl = createInterface({ input: stdin, output: stdout });
+const ask = async (q, def) => (await rl.question(`${q}${def ? ` [${def}]` : ''}: `)).trim() || def || '';
+
+let provider = env.PROVIDER || await ask('Provider (elevenlabs / azure)', 'elevenlabs');
+provider = provider.toLowerCase();
+let cfg = {};
+if (provider === 'elevenlabs') {
+  cfg.key = env.ELEVEN_API_KEY || await ask('Chiave API ElevenLabs');
+  cfg.voice = env.ELEVEN_VOICE_ID || await ask('Voice ID (dalla Voice Library: scegli una voce italiana maschile, calda e profonda)');
+  cfg.model = env.ELEVEN_MODEL || 'eleven_multilingual_v2';
+} else if (provider === 'azure') {
+  cfg.key = env.AZURE_KEY || await ask('Chiave Azure Speech');
+  cfg.region = env.AZURE_REGION || await ask('Regione', 'westeurope');
+  cfg.voice = env.AZURE_VOICE || await ask('Voce', 'it-IT-DiegoNeural');
+} else { console.error('Provider sconosciuto'); exit(1); }
+rl.close();
+if (!cfg.key || !cfg.voice) { console.error('Chiave e voce sono obbligatorie'); exit(1); }
+
+async function tts(text) {
+  if (provider === 'elevenlabs') {
+    const r = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(cfg.voice)}?output_format=mp3_44100_128`, {
+      method: 'POST',
+      headers: { 'xi-api-key': cfg.key, 'content-type': 'application/json', accept: 'audio/mpeg' },
+      body: JSON.stringify({
+        text, model_id: cfg.model,
+        // voce stabile, calda, poco "recitata"
+        voice_settings: { stability: 0.6, similarity_boost: 0.8, style: 0.25, use_speaker_boost: true, speed: 0.9 },
+      }),
+    });
+    if (!r.ok) throw new Error(`ElevenLabs ${r.status}: ${(await r.text()).slice(0, 200)}`);
+    return Buffer.from(await r.arrayBuffer());
+  }
+  const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  // pause sui puntini di sospensione, tono più basso e lento
+  const body = esc(text).replace(/\.\.\./g, '<break time="700ms"/>');
+  const ssml = `<speak version="1.0" xml:lang="it-IT" xmlns="http://www.w3.org/2001/10/synthesis"><voice name="${cfg.voice}"><prosody rate="-14%" pitch="-10%">${body}</prosody></voice></speak>`;
+  const r = await fetch(`https://${cfg.region}.tts.speech.microsoft.com/cognitiveservices/v1`, {
+    method: 'POST',
+    headers: {
+      'Ocp-Apim-Subscription-Key': cfg.key, 'Content-Type': 'application/ssml+xml',
+      'X-Microsoft-OutputFormat': 'audio-48khz-96kbitrate-mono-mp3', 'User-Agent': 'lupus-in-fabula',
+    },
+    body: ssml,
+  });
+  if (!r.ok) throw new Error(`Azure ${r.status}: ${(await r.text()).slice(0, 200)}`);
+  return Buffer.from(await r.arrayBuffer());
+}
+
+await mkdir(OUT, { recursive: true });
+const lines = allRecordableLines().filter((l) => !only || l.key === only || l.key.includes(only));
+console.log(`${lines.length} frasi da generare in ${OUT}`);
+let done = 0, skipped = 0, failed = 0;
+for (const l of lines) {
+  const file = path.join(OUT, l.file);
+  if (!force) { try { await access(file); skipped++; continue; } catch { /* da generare */ } }
+  try {
+    const buf = await tts(l.text);
+    await writeFile(file, buf);
+    done++;
+    console.log(`✓ ${l.file}  "${l.text}"`);
+  } catch (e) {
+    failed++;
+    console.error(`✗ ${l.file}: ${e.message}`);
+    if (/401|403/.test(e.message)) { console.error('Chiave non valida: mi fermo.'); break; }
+  }
+  await new Promise((r) => setTimeout(r, 250));
+}
+console.log(`Fatto: ${done} generati, ${skipped} già presenti, ${failed} errori.`);
+console.log('Poi: npm run deploy, e nel menu Audio del telefono master scegli "Registrata".');
