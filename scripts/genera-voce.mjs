@@ -108,7 +108,12 @@ for (const l of lines) {
   } catch (e) {
     failed++;
     console.error(`✗ ${l.file}: ${e.message}`);
-    if (/401|403/.test(e.message)) { console.error('Chiave non valida: mi fermo.'); break; }
+    if (/ 40[123]:/.test(e.message)) {
+      console.error(/paid_plan_required|402/.test(e.message)
+        ? 'ElevenLabs: questa voce della libreria richiede un piano a pagamento (Starter). Mi fermo.'
+        : 'Chiave non valida o senza permessi: mi fermo.');
+      break;
+    }
   }
   await new Promise((r) => setTimeout(r, 250));
 }
