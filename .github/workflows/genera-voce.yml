@@ -1,7 +1,7 @@
 # Genera gli mp3 del master virtuale e li pubblica nel repo (Cloudflare poi fa il deploy da solo).
 # Si avvia a mano: GitHub > Actions > "Genera voce del master" > Run workflow.
 # Segreti richiesti (Settings > Secrets and variables > Actions):
-#   ElevenLabs: ELEVEN_API_KEY, ELEVEN_VOICE_ID
+#   ElevenLabs: ELEVEN_API_KEY (il Voice ID si sceglie all'avvio; ELEVEN_VOICE_ID è facoltativo)
 #   Azure:      AZURE_KEY, AZURE_REGION (es. westeurope), AZURE_VOICE (es. it-IT-DiegoNeural)
 name: Genera voce del master
 
@@ -14,9 +14,10 @@ on:
         options: [classico, blackhumor, irriverente, horror]
         default: classico
       voice_id:
-        description: Voice ID ElevenLabs per questo stile (vuoto = segreto ELEVEN_VOICE_ID)
+        description: Voice ID ElevenLabs per questo stile
         type: string
         required: false
+        default: 0hh7H4ZVAtaGpm1VZyEN
       provider:
         description: Servizio di sintesi vocale
         type: choice
