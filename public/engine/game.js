@@ -2,7 +2,7 @@
 // API: createGame, join, setConnected, act, tick, nextDeadline, viewFor
 
 import { ROLES, composeDeck, deckSummary, MIN_PLAYERS, MAX_PLAYERS } from './roles.js';
-import { STEP_LABEL } from './voice.js';
+import { STEP_LABEL, STYLE_KEYS } from './voice.js';
 
 export const DEFAULT_SETTINGS = {
   mode: 'estesa',          // 'base' | 'estesa' | 'personalizzata'
@@ -11,6 +11,7 @@ export const DEFAULT_SETTINGS = {
   master: 'virtuale',      // 'virtuale' | 'umano' (l'host fa il master e non gioca)
   winRule: 'tutti',        // 'tutti' (regolamento) | 'parita'
   votePublic: true,        // voti palesi (lo Scrutatore può renderli segreti)
+  voiceStyle: 'classico',  // stile del master: classico | blackhumor | irriverente | horror
   revealSec: 60,
   nightActSec: 60,
   discussionSec: 180,
@@ -197,6 +198,7 @@ function applySettings(s, inc) {
   if (['virtuale', 'umano'].includes(inc.master)) st.master = inc.master;
   if (['tutti', 'parita'].includes(inc.winRule)) st.winRule = inc.winRule;
   if (typeof inc.votePublic === 'boolean') st.votePublic = inc.votePublic;
+  if (STYLE_KEYS.includes(inc.voiceStyle)) st.voiceStyle = inc.voiceStyle;
   if (inc.lupi === null || (Number.isInteger(inc.lupi) && inc.lupi >= 1 && inc.lupi <= 10)) st.lupi = inc.lupi;
   if (inc.specials === null || Array.isArray(inc.specials)) st.specials = inc.specials ? inc.specials.filter((k) => ROLES[k]).slice(0, 40) : null;
   const clamp = (v, a, b) => (Number.isFinite(v) ? Math.max(a, Math.min(b, Math.round(v))) : undefined);

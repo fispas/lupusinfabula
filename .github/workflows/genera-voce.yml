@@ -8,6 +8,15 @@ name: Genera voce del master
 on:
   workflow_dispatch:
     inputs:
+      stile:
+        description: Versione della voce
+        type: choice
+        options: [classico, blackhumor, irriverente, horror]
+        default: classico
+      voice_id:
+        description: Voice ID ElevenLabs per questo stile (vuoto = segreto ELEVEN_VOICE_ID)
+        type: string
+        required: false
       provider:
         description: Servizio di sintesi vocale
         type: choice
@@ -31,9 +40,10 @@ jobs:
           node-version: 22
       - name: Genera gli mp3
         env:
+          STILE: ${{ inputs.stile }}
           PROVIDER: ${{ inputs.provider }}
           ELEVEN_API_KEY: ${{ secrets.ELEVEN_API_KEY }}
-          ELEVEN_VOICE_ID: ${{ secrets.ELEVEN_VOICE_ID }}
+          ELEVEN_VOICE_ID: ${{ inputs.voice_id || secrets.ELEVEN_VOICE_ID }}
           AZURE_KEY: ${{ secrets.AZURE_KEY }}
           AZURE_REGION: ${{ secrets.AZURE_REGION }}
           AZURE_VOICE: ${{ secrets.AZURE_VOICE }}
@@ -44,5 +54,5 @@ jobs:
           git config user.email "41898283+github-actions[bot]@users.noreply.github.com"
           git add public/voice
           if git diff --cached --quiet; then echo "Nessun file nuovo"; exit 0; fi
-          git commit -m "Voce del master generata con ${{ inputs.provider }}"
+          git commit -m "Voce del master: stile ${{ inputs.stile }} (${{ inputs.provider }})"
           git push

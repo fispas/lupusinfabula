@@ -1,5 +1,5 @@
 import { ROLES, SPECIAL_ORDER, MIN_PLAYERS, MAX_PLAYERS } from './engine/roles.js';
-import { STEP_LABEL } from './engine/voice.js';
+import { STEP_LABEL, STYLES, STYLE_KEYS } from './engine/voice.js';
 import * as audio from './audio.js';
 import { cardFront, cardBack, roleThumb, roleTeam, preloadCards, cardImage, GHOST_IMAGE, NARRATOR_IMAGE, BACK_IMAGE, TEAM_COLORS } from './cards.js';
 import { createFlipCard } from './flipcard.js';
@@ -128,7 +128,7 @@ function playCue(c) {
   if (c.key === 'voto1' || c.key === 'voto2') audio.fx('drum');
   if (c.key === 'rogo') audio.fx('fire');
   if (c.key.startsWith('fine')) audio.fx('bell');
-  audio.say(c);
+  audio.say(c, st.v?.settings?.voiceStyle || 'classico');
 }
 
 async function keepAwake() {
@@ -273,6 +273,9 @@ function settingsPanel(s) {
     <div class="toggle" style="display:block"><div class="muted" style="font-size:14px;margin-bottom:6px">Modalità</div>${seg('mode', s.mode, [['base', 'Base'], ['estesa', 'Estesa'], ['personalizzata', 'Su misura']])}</div>
     ${custom}
     <div class="toggle" style="display:block"><div class="muted" style="font-size:14px;margin-bottom:6px">Master</div>${seg('master', s.master, [['virtuale', 'Virtuale (voce)'], ['umano', 'Lo faccio io']])}</div>
+    <div class="toggle" style="display:block"><div class="muted" style="font-size:14px;margin-bottom:6px">Voce del master</div>
+      <select data-a="setstr" data-k="voiceStyle">${STYLE_KEYS.map((k) => `<option value="${k}" ${s.voiceStyle === k ? 'selected' : ''}>${STYLES[k].label} — ${STYLES[k].desc}</option>`).join('')}</select>
+      <button class="btn-ghost btn-small" style="margin-top:8px" data-a="testvoice">Ascolta un assaggio</button></div>
     <div class="toggle" style="display:block"><div class="muted" style="font-size:14px;margin-bottom:6px">I lupi vincono quando</div>${seg('winRule', s.winRule, [['tutti', 'Restano solo loro'], ['parita', 'Pareggiano i numeri']])}</div>
     <div class="toggle" style="display:block"><div class="muted" style="font-size:14px;margin-bottom:6px">Voti</div>${seg('votePublic', s.votePublic, [['true', 'Palesi'], ['false', 'Segreti']])}</div>
     <div class="toggle"><span>Dibattito</span><div style="width:140px">${opt('discussionSec', [[60, '1 min'], [120, '2 min'], [180, '3 min'], [300, '5 min'], [600, '10 min']])}</div></div>
@@ -771,7 +774,7 @@ const handlers = {
     render();
   },
   vmode(d) { audio.setPref('voiceMode', d.v); render(); },
-  testvoice() { audio.unlock(); audio.testVoice(); },
+  testvoice() { audio.unlock(); audio.stopVoice(); audio.testVoice(st.v?.settings?.voiceStyle || 'classico'); },
 };
 
 $app.addEventListener('click', (e) => {
@@ -779,7 +782,7 @@ $app.addEventListener('click', (e) => {
   if (!el) return;
   const a = el.dataset.a;
   if (a === 'closesheet' && el.classList.contains('sheet-bg') && e.target.closest('[data-stop]')) return;
-  if (['setsel', 'vol'].includes(a)) return;
+  if (['setsel', 'setstr', 'vol'].includes(a)) return;
   if (el.disabled) return;
   const h = handlers[a];
   if (h) h(el.dataset, el, e);
@@ -787,6 +790,7 @@ $app.addEventListener('click', (e) => {
 $app.addEventListener('change', (e) => {
   const el = e.target;
   if (el.dataset?.a === 'setsel') send({ type: 'settings', settings: { [el.dataset.k]: Number(el.value) } });
+  if (el.dataset?.a === 'setstr') send({ type: 'settings', settings: { [el.dataset.k]: el.value } });
 });
 $app.addEventListener('input', (e) => {
   const el = e.target;

@@ -1,7 +1,7 @@
 // Audio del master: voce (browser o mp3 preregistrati) + ambienti e effetti generati con Web Audio.
 // Nessun file audio obbligatorio: tutto è sintetizzato. Gli mp3 in /voice/ sono opzionali.
 
-import { lineText, LINES } from './engine/voice.js';
+import { lineText, variantsFor } from './engine/voice.js';
 
 const LS = (k, d) => { try { const v = localStorage.getItem('lupus:' + k); return v == null ? d : JSON.parse(v); } catch { return d; } };
 const SS = (k, v) => { try { localStorage.setItem('lupus:' + k, JSON.stringify(v)); } catch { /* */ } };
@@ -14,13 +14,10 @@ export const prefs = {
   voiceMode: LS('voiceMode', null), // 'browser' | 'mp3' | null = automatico (mp3 se presenti)
   volume: LS('volume', 0.8),
 };
-// se nessuno ha scelto, usa la voce registrata quando gli mp3 sono stati pubblicati
+// 'mp3' = voce registrata se disponibile per lo stile scelto, altrimenti voce del telefono
+const missingStyles = new Set();
 export async function detectVoiceMode() {
-  if (prefs.voiceMode) return prefs.voiceMode;
-  try {
-    const r = await fetch('/voice/notte_0.mp3', { method: 'HEAD', cache: 'no-store' });
-    prefs.voiceMode = r.ok && (r.headers.get('content-type') || '').includes('audio') ? 'mp3' : 'browser';
-  } catch { prefs.voiceMode = 'browser'; }
+  if (!prefs.voiceMode) prefs.voiceMode = 'mp3';
   return prefs.voiceMode;
 }
 
@@ -255,9 +252,9 @@ function speakBrowser(text) {
   });
 }
 
-function mp3File(key, variant) {
+function mp3File(key, variant, style) {
   const k = key.startsWith('step:') ? key.replace(/^step:(\w+):(\w+)$/, 'step_$1_$2') : key;
-  return `/voice/${k}_${variant}.mp3`;
+  return `/voice/${style}/${k}_${variant}.mp3`;
 }
 
 function playMp3(url) {
@@ -271,19 +268,21 @@ function playMp3(url) {
 
 const HAS_NAMES = new Set(['alba_morti', 'alba_morto', 'sospettati', 'gufo_rogo', 'rogo']);
 
-export function say(cueObj) {
+export function say(cueObj, style = 'classico') {
   if (!prefs.voice) return;
   const { key, vars, variant } = cueObj;
   queue = queue.then(async () => {
-    if (prefs.voiceMode === 'mp3') {
+    if (prefs.voiceMode !== 'browser' && !missingStyles.has(style)) {
       const k = HAS_NAMES.has(key) ? `${key}_g` : key;
-      const sk = key.startsWith('step:') ? key.replace(/^step:(\w+):(\w+)$/, '$1_$2') : k;
-      const nVar = LINES[sk]?.length || 2;
-      try { await playMp3(mp3File(k, variant % nVar)); return; } catch {
-        try { await playMp3(mp3File(k, 0)); return; } catch { /* ricade sulla voce del browser */ }
+      const n = Math.max(1, variantsFor(k, style));
+      try { await playMp3(mp3File(k, variant % n, style)); return; } catch {
+        try { await playMp3(mp3File(k, 0, style)); return; } catch {
+          // nessun mp3 per questo stile: da ora in poi voce del telefono
+          if (key === 'notte' || key === 'benvenuto') missingStyles.add(style);
+        }
       }
     }
-    await speakBrowser(lineText(key, vars, variant));
+    await speakBrowser(lineText(key, vars, variant, style));
   }).catch(() => {});
 }
 
@@ -292,6 +291,6 @@ export function stopVoice() {
   queue = Promise.resolve();
 }
 
-export function testVoice() {
-  say({ key: 'notte', vars: {}, variant: 0 });
+export function testVoice(style = 'classico') {
+  say({ key: 'notte', vars: {}, variant: Math.floor(Math.random() * 3) }, style);
 }

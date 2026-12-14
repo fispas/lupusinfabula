@@ -135,40 +135,75 @@ export const LINES = {
   ],
 };
 
-export function stepLine(step, kind, variant = 0) {
-  const key = `${step}_${kind}`;
-  if (LINES[key]) return LINES[key][variant % LINES[key].length];
+import { STYLES, STYLE_KEYS } from './voice-styles.js';
+export { STYLES, STYLE_KEYS };
+
+const styleOf = (style) => STYLES[style] || STYLES.classico;
+
+// righe di una chiave nello stile scelto (con ripiego sul classico)
+export function linesFor(key, style = 'classico') {
+  const st = styleOf(style);
+  return st.lines[key] || LINES[key] || null;
+}
+
+// toglie gli audio tag [..] di ElevenLabs (la voce del browser li leggerebbe ad alta voce)
+export const stripTags = (t) => String(t).replace(/\[[^\]]*\]\s*/g, '').replace(/\s{2,}/g, ' ').trim();
+
+export function stepLine(step, kind, variant = 0, style = 'classico') {
+  const own = linesFor(`${step}_${kind}`, style);
+  if (own) return own[variant % own.length];
+  const st = styleOf(style);
   const plural = PLURAL_STEPS.has(step);
-  const arr = kind === 'apri' ? (plural ? OPEN_PLURAL : OPEN_SINGLE) : (plural ? CLOSE_PLURAL : CLOSE_SINGLE);
+  const arr = kind === 'apri'
+    ? (plural ? st.openPlural || OPEN_PLURAL : st.open || OPEN_SINGLE)
+    : (plural ? st.closePlural || CLOSE_PLURAL : st.close || CLOSE_SINGLE);
   return arr[variant % arr.length].replaceAll('{ruolo}', STEP_LABEL[step] || step);
 }
 
-export function lineText(key, vars = {}, variant = 0) {
+export function variantsFor(key, style = 'classico') {
+  const m = key.match(/^step:(\w+):(apri|chiudi)$/);
+  if (m) {
+    const own = linesFor(`${m[1]}_${m[2]}`, style);
+    if (own) return own.length;
+    const st = styleOf(style);
+    const plural = PLURAL_STEPS.has(m[1]);
+    return (m[2] === 'apri' ? (plural ? st.openPlural || OPEN_PLURAL : st.open || OPEN_SINGLE) : (plural ? st.closePlural || CLOSE_PLURAL : st.close || CLOSE_SINGLE)).length;
+  }
+  return (linesFor(key, style) || []).length;
+}
+
+// testo da pronunciare (keepTags=true per ElevenLabs, false per la voce del browser)
+export function lineText(key, vars = {}, variant = 0, style = 'classico', keepTags = false) {
   let t;
   const m = key.match(/^step:(\w+):(apri|chiudi)$/);
-  if (m) t = stepLine(m[1], m[2], variant);
+  if (m) t = stepLine(m[1], m[2], variant, style);
   else {
-    const arr = LINES[key];
+    const arr = linesFor(key, style);
     if (!arr) return '';
     t = arr[variant % arr.length];
   }
-  return t.replace(/\{(\w+)\}/g, (_, k) => (vars[k] ?? ''));
+  t = t.replace(/\{(\w+)\}/g, (_, k) => (vars[k] ?? ''));
+  return keepTags ? t : stripTags(t);
 }
 
-// Elenco completo per generare gli mp3: [{file, text}]
-export function allRecordableLines() {
+// Elenco completo per generare gli mp3 di uno stile: [{file, key, variant, text}]
+// I file vanno in /voice/<stile>/
+export function allRecordableLines(style = 'classico') {
   const out = [];
-  for (const [key, arr] of Object.entries(LINES)) {
+  const keys = new Set([...Object.keys(LINES), ...Object.keys(styleOf(style).lines)]);
+  for (const key of keys) {
     if (/_(apri|chiudi)$/.test(key)) continue;
+    const arr = linesFor(key, style);
     arr.forEach((t, i) => {
       if (/\{/.test(t)) return; // con nomi: solo voce browser
-      out.push({ file: `${key}_${i}.mp3`, key, variant: i, text: t });
+      out.push({ file: `${style}/${key}_${i}.mp3`, key, variant: i, text: t });
     });
   }
   for (const step of Object.keys(STEP_LABEL)) {
     for (const kind of ['apri', 'chiudi']) {
-      for (let i = 0; i < 2; i++) {
-        out.push({ file: `step_${step}_${kind}_${i}.mp3`, key: `step:${step}:${kind}`, variant: i, text: stepLine(step, kind, i) });
+      const n = variantsFor(`step:${step}:${kind}`, style);
+      for (let i = 0; i < n; i++) {
+        out.push({ file: `${style}/step_${step}_${kind}_${i}.mp3`, key: `step:${step}:${kind}`, variant: i, text: stepLine(step, kind, i, style) });
       }
     }
   }

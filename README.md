@@ -46,18 +46,22 @@ In locale: `npm run dev` e apri `http://localhost:8787`. Test: `npm test`.
 
 ## Voce preregistrata (opzionale)
 
-Il copione sono 105 frasi (circa 4.700 caratteri): bastano i piani gratuiti.
+Quattro stili del master, scelti dall'host in lobby: **Classica**, **Black humor**, **Irriverente**, **Horror**
+(copioni in `public/engine/voice-styles.js`). Ogni stile sono 105 frasi (4.700-6.900 caratteri, circa 23.500 in tutto)
+e può avere una voce diversa. Gli mp3 vanno in `public/voice/<stile>/`; se uno stile non ha mp3, l'app usa la voce del telefono.
+Le indicazioni tra parentesi quadre (`[whispers]`, `[chuckles]`...) sono audio tag del modello Eleven v4.
 
 **Da GitHub, senza installare niente** (consigliato)
 1. Crea la chiave del servizio scelto (vedi sotto).
 2. Repo → Settings → Secrets and variables → Actions → New repository secret:
    - ElevenLabs: `ELEVEN_API_KEY` e `ELEVEN_VOICE_ID`
    - Azure: `AZURE_KEY`, `AZURE_REGION` (es. `westeurope`), `AZURE_VOICE` (es. `it-IT-DiegoNeural`)
-3. Repo → Actions → "Genera voce del master" → Run workflow, scegli il servizio.
+3. Repo → Actions → "Genera voce del master" → Run workflow: scegli stile e servizio, e se vuoi una voce diversa
+   per quello stile incolla il suo Voice ID nel campo apposito. Ripeti per ogni stile.
 4. In pochi minuti gli mp3 finiscono in `public/voice/` e Cloudflare pubblica da solo.
    L'app li usa in automatico; si può tornare alla voce del telefono dal menu Audio.
 
-**Dal PC**: `node scripts/genera-voce.mjs` (chiede servizio, chiave e voce), poi commit e push di `public/voice/`.
+**Dal PC**: `node scripts/genera-voce.mjs --stile=horror` (chiede servizio, chiave e voce), poi commit e push di `public/voice/`.
 
 - ElevenLabs: piano gratuito (10.000 crediti al mese, uso non commerciale con attribuzione). Chiave in Developers → API keys;
   la voce si sceglie in Voices → Voice Library (filtro lingua italiana, maschile, calda) → "Add to my voices" → copia il Voice ID.
