@@ -122,10 +122,12 @@ export const SPECIAL_ORDER = [
   'zombie', 'cacciatore',
 ];
 
-export const MIN_PLAYERS = 6;
+// Fase di test: minimo 2 giocatori (il regolamento ne prevede almeno 6-7). Per tornare al minimo ufficiale: 6.
+export const MIN_PLAYERS = 2;
 export const MAX_PLAYERS = 30;
 
 export function wolvesFor(n) {
+  if (n < 6) return 1; // partite di prova
   if (n <= 9) return 2;
   if (n <= 14) return 3;
   if (n <= 20) return 4;
