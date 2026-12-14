@@ -60,6 +60,7 @@ function connect() {
   ws.onmessage = (e) => {
     const m = JSON.parse(e.data);
     if (m.t === 'state') { st.offset = m.serverNow - Date.now(); onState(m.v); }
+    else if (m.t === 'closed') roomClosed();
     else if (m.t === 'error') {
       if (m.fatal) {
         st.fatal = m.error; st.needName = /nome/i.test(m.error);
@@ -105,6 +106,15 @@ function onState(v) {
   render();
 }
 
+function roomClosed() {
+  st.closedRoom = true;
+  if (st.ws) { st.ws.onclose = null; try { st.ws.close(); } catch { /* */ } }
+  localStorage.removeItem(`lupus:token:${st.code}`);
+  audio.stopVoice(); audio.setAmbience(null);
+  st.sheet = null; st.v = null;
+  render();
+}
+
 function playCue(c) {
   if (c.key === 'notte') audio.fx('chime');
   if (c.key === 'step:lupi:apri') audio.fx('howl');
@@ -131,6 +141,11 @@ function render() {
   document.body.classList.toggle('night', nightUI);
   document.querySelector('meta[name=theme-color]').content = nightUI ? '#2B2645' : '#FFF4E8';
   if (!st.code) { $app.innerHTML = homeView(); return; }
+  if (st.closedRoom) {
+    $app.innerHTML = `<div class="logo">${logoSvg()}<h2>La stanza è stata chiusa</h2><p class="muted">L'host ha chiuso la stanza ${esc(st.code)}.</p></div>
+      <button class="btn-primary btn-block" data-a="home">Torna all'inizio</button>`;
+    return;
+  }
   if (st.fatal || st.needName) { $app.innerHTML = joinView(); return; }
   if (!v) { $app.innerHTML = `<div class="big-center"><div class="logo">${logoSvg()}</div><p class="muted">Mi collego al villaggio…</p></div>`; return; }
   let body;
@@ -171,6 +186,7 @@ function dock() {
   if (inGame) btns.push(`<button class="btn-ghost" data-a="sheet" data-s="diary">Diario${v.me.notes.length ? ` · ${v.me.notes.length}` : ''}</button>`);
   btns.push(`<button class="btn-ghost" data-a="sheet" data-s="audio">${isAudioMaster() ? 'Voce: qui' : 'Audio'}</button>`);
   if (v.phase.type === 'lobby' || v.isMaster) btns.push(`<button class="btn-ghost" data-a="sheet" data-s="rules">Ruoli</button>`);
+  if (v.isHost && v.phase.type !== 'lobby') btns.push(`<button class="btn-ghost" data-a="sheet" data-s="game">Partita</button>`);
   return `<nav class="dock">${btns.join('')}</nav>`;
 }
 
@@ -206,7 +222,8 @@ function lobbyView() {
   const gamers = v.players.length - (s.master === 'umano' ? 1 : 0);
   const link = `${location.origin}/${v.code}`;
   const deck = Object.entries(v.deckPreview || {}).map(([r, n]) => `<span class="chip ${roleTeam(r)}">${n > 1 ? `${n}× ` : ''}${esc(ROLES[r].name)}</span>`).join('');
-  let html = `<div class="panel center stack">
+  let html = v.isHost ? settingsPanel(s) + '<div class="spacer"></div>' : '';
+  html += `<div class="panel center stack">
     <div class="muted">Codice stanza</div>
     <div style="font-size:44px;font-weight:600;letter-spacing:.25em">${esc(v.code)}</div>
     <div class="qr" id="qr"></div>
@@ -220,9 +237,10 @@ function lobbyView() {
   <div class="panel"><h3>Il mazzo</h3><div class="deck">${deck || '<span class="muted">Servono giocatori</span>'}</div>
     <p class="muted" style="font-size:14px">${s.mode === 'estesa' ? 'Le figure si aggiungono in automatico in base al numero di giocatori.' : s.mode === 'base' ? 'Solo carte base: lupi, veggente, prostituta, medium e contadini.' : 'Scegli tu lupi e figure speciali.'}</p></div>
   <div class="spacer"></div>`;
-  if (v.isHost) html += settingsPanel(s) + `<div class="spacer"></div>
+  if (v.isHost) html += `
     <button class="btn-primary btn-block" data-a="start" ${gamers < MIN_PLAYERS ? 'disabled' : ''}>${gamers < MIN_PLAYERS ? `Servono almeno ${MIN_PLAYERS} giocatori (${gamers})` : `Inizia la partita · ${gamers} giocatori`}</button>
-    <p class="muted center" style="font-size:14px">Tocca un giocatore per espellerlo.</p>`;
+    <p class="muted center" style="font-size:14px">Tocca un giocatore per espellerlo o renderlo host.</p>
+    <div class="spacer"></div>${closeRoomBlock()}`;
   else html += `<div class="panel center"><p>In attesa che l'host avvii la partita…</p><p class="muted" style="font-size:14px">Tieni il telefono a portata di mano: di notte vibrerà quando tocca a te.</p></div>`;
   return html;
 }
@@ -241,7 +259,7 @@ function settingsPanel(s) {
     <p class="muted" style="font-size:13px">Giulietta e Romeo, Duca e Duchessa entrano solo in coppia. I posti rimasti sono Contadini.</p></div>`;
   }
   const opt = (k, vals) => `<select data-a="setsel" data-k="${k}">${vals.map(([v, l]) => `<option value="${v}" ${s[k] === v ? 'selected' : ''}>${l}</option>`).join('')}</select>`;
-  return `<div class="panel"><h3>Impostazioni</h3>
+  return `<div class="panel"><h3>Imposta la partita</h3>
     <div class="toggle" style="display:block"><div class="muted" style="font-size:14px;margin-bottom:6px">Modalità</div>${seg('mode', s.mode, [['base', 'Base'], ['estesa', 'Estesa'], ['personalizzata', 'Su misura']])}</div>
     ${custom}
     <div class="toggle" style="display:block"><div class="muted" style="font-size:14px;margin-bottom:6px">Master</div>${seg('master', s.master, [['virtuale', 'Virtuale (voce)'], ['umano', 'Lo faccio io']])}</div>
@@ -457,7 +475,7 @@ function executionView() {
 }
 
 // ---------- fine ----------
-const WIN_TITLE = { villaggio: 'Vince il villaggio!', lupi: 'Vincono i lupi!', zombie: 'Vince lo Zombie!', pareggio: 'Parità' };
+const WIN_TITLE = { villaggio: 'Vince il villaggio!', lupi: 'Vincono i lupi!', zombie: 'Vince lo Zombie!', pareggio: 'Parità', interrotta: 'Partita interrotta' };
 
 function endView() {
   const v = st.v; const r = v.phase.result;
@@ -465,7 +483,7 @@ function endView() {
   const meWin = winners.has(v.you);
   const ps = v.players.filter((p) => !p.isMaster);
   const solo = (r.winners || []).filter((id) => ['matto', 'scemo', 'demone', 'cieco'].includes(P(id)?.role));
-  return `<div class="banner ${r.winner}"><h2>${WIN_TITLE[r.winner]}</h2>${v.me ? `<p>${meWin ? 'Hai vinto!' : 'Hai perso.'}</p>` : ''}
+  return `<div class="banner ${r.winner}"><h2>${WIN_TITLE[r.winner]}</h2>${v.me && r.winner !== 'interrotta' ? `<p>${meWin ? 'Hai vinto!' : 'Hai perso.'}</p>` : ''}${r.winner === 'interrotta' ? '<p>L\'host ha terminato la partita. Ecco chi era chi.</p>' : ''}
     ${solo.length ? `<p style="font-size:15px">Vincono anche: ${solo.map((id) => `${nameOf(id)} (${esc(ROLES[P(id).role].name)})`).join(', ')}</p>` : ''}</div>
     <div class="spacer"></div>
     <div class="players">${ps.map((p) => `<div class="pl ${p.alive ? '' : 'dead'} ${winners.has(p.id) ? 'win' : ''}">
@@ -473,7 +491,7 @@ function endView() {
     <div class="spacer"></div>
     <div class="panel"><h3>Cos'è successo</h3><div class="log">${(v.log || []).map((l) => `<div><span class="muted">${l.day ? `G${l.day}` : `N${l.night}`}</span> ${esc(l.text)}</div>`).join('')}</div></div>
     <div class="spacer"></div>
-    ${v.isHost ? '<button class="btn-primary btn-block" data-a="newgame">Nuova partita con gli stessi giocatori</button>' : '<p class="center muted">L\'host può avviare una nuova partita.</p>'}`;
+    ${v.isHost ? `<button class="btn-primary btn-block" data-a="newgame">Nuova partita con gli stessi giocatori</button><div class="spacer"></div>${closeRoomBlock()}` : '<p class="center muted">L\'host può avviare una nuova partita.</p>'}`;
 }
 
 // ---------- master umano ----------
@@ -535,11 +553,24 @@ function sheet() {
   } else if (st.sheet === 'rules') {
     const keys = Object.keys(ROLES);
     inner = `<h3>I personaggi</h3>${keys.map((k) => `<div class="row" style="align-items:flex-start;padding:8px 0;border-bottom:1px dashed var(--line)">${roleArt(k, 44)}<div><b>${esc(ROLES[k].name)}</b> <span class="chip ${roleTeam(k)}">${{ villaggio: 'Villaggio', lupi: 'Lupi', solo: 'Solitario' }[roleTeam(k)]}</span><div style="font-size:14px">${esc(ROLES[k].desc)}</div></div></div>`).join('')}`;
+  } else if (st.sheet === 'game') {
+    const playing = !['lobby', 'end'].includes(v.phase.type);
+    inner = `<h3>Partita</h3>
+      ${playing ? (st.confirm === 'abort'
+        ? `<p>Terminare la partita? Verranno rivelati tutti i ruoli e potrete ricominciare con gli stessi giocatori.</p><button class="btn-rose btn-block" data-a="abort">Sì, termina la partita</button><div class="spacer"></div><button class="btn-ghost btn-block" data-a="confirm" data-k="">Annulla</button>`
+        : '<button class="btn-primary btn-block" data-a="confirm" data-k="abort">Termina la partita</button><p class="muted" style="font-size:14px">Rivela i ruoli e torna a fine partita, da lì si può ricominciare.</p>') : ''}
+      <div class="spacer"></div>${closeRoomBlock()}`;
   } else if (st.sheet.startsWith('kick:')) {
     const id = st.sheet.slice(5);
     inner = `<h3>${nameOf(id)}</h3><button class="btn-rose btn-block" data-a="kick" data-id="${id}">Espelli dalla stanza</button><div class="spacer"></div><button class="btn-ghost btn-block" data-a="makehost" data-id="${id}">Rendi host</button>`;
   }
   return `<div class="sheet-bg" data-a="closesheet"><div class="sheet" data-stop="1">${inner}<div class="spacer"></div><button class="btn-ghost btn-block" data-a="closesheet">Chiudi</button></div></div>`;
+}
+
+function closeRoomBlock() {
+  return st.confirm === 'close'
+    ? `<p>Chiudere la stanza? Tutti verranno disconnessi e la stanza sarà cancellata.</p><button class="btn-rose btn-block" data-a="close">Sì, chiudi la stanza</button><div class="spacer"></div><button class="btn-ghost btn-block" data-a="confirm" data-k="">Annulla</button>`
+    : '<button class="btn-ghost btn-block" data-a="confirm" data-k="close">Chiudi la stanza</button><p class="muted" style="font-size:14px">Per smettere di giocare: tutti escono e i dati vengono cancellati.</p>';
 }
 
 // ---------- eventi ----------
@@ -568,7 +599,7 @@ const handlers = {
     st.name = nm; localStorage.setItem('lupus:name', nm);
     st.fatal = null; st.needName = false; render(); connect();
   },
-  home() { history.pushState({}, '', '/'); st.code = null; st.fatal = null; st.needName = false; st.v = null; render(); },
+  home() { history.pushState({}, '', '/'); st.code = null; st.fatal = null; st.needName = false; st.closedRoom = false; st.v = null; render(); },
   share(d) {
     const link = d.link;
     if (navigator.share) navigator.share({ title: 'Lupus in Fabula', text: 'Vieni a giocare a Lupus!', url: link }).catch(() => {});
@@ -606,8 +637,11 @@ const handlers = {
   carcere(d) { st.carcere = d.op; st.sel = null; render(); },
   night(d) { send({ type: 'night', choice: JSON.parse(d.c) }); },
   avanti() { send({ type: 'avanti' }); },
+  confirm(d) { st.confirm = d.k || null; render(); },
+  abort() { st.confirm = null; st.sheet = null; send({ type: 'abort' }); },
+  close() { st.confirm = null; send({ type: 'close' }); },
   newgame() { send({ type: 'newgame' }); },
-  sheet(d) { st.sheet = d.s; st.revealed = false; render(); },
+  sheet(d) { st.sheet = d.s; st.revealed = false; st.confirm = null; render(); },
   closesheet(d, el, e) { if (e.target.closest('[data-stop]') && el.classList.contains('sheet-bg')) return; st.sheet = null; st.revealed = false; render(); },
   kickask(d) { st.sheet = `kick:${d.id}`; render(); },
   kick(d) { send({ type: 'kick', target: d.id }); st.sheet = null; render(); },

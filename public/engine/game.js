@@ -76,6 +76,7 @@ const AVATARS = 12;
 export function join(s, { token, name }, now = s.now) {
   s.now = now;
   if (!token || typeof token !== 'string' || token.length < 8) return { error: 'Token non valido' };
+  if (s.closed) return { error: 'La stanza è stata chiusa' };
   const existing = s.players.find((p) => p.token === token);
   if (existing) {
     if (name && s.phase.type === 'lobby') existing.name = cleanName(name) || existing.name;
@@ -155,6 +156,21 @@ export function act(s, pid, a, now = s.now) {
     case 'newgame': {
       if (!isHost || ph.type !== 'end') return { error: 'Solo l\'host, a fine partita' };
       toLobby(s);
+      return { ok: true };
+    }
+    case 'abort': {
+      // l'host interrompe la partita: si rivelano i ruoli e si può ricominciare
+      if (!isHost) return { error: 'Solo l\'host può terminare la partita' };
+      if (['lobby', 'end', 'closed'].includes(ph.type)) return { error: 'Nessuna partita in corso' };
+      log(s, 'La partita è stata interrotta dall\'host', false);
+      endGame(s, { winner: 'interrotta' });
+      return { ok: true };
+    }
+    case 'close': {
+      // l'host chiude la stanza: tutti fuori, dati cancellati dal server
+      if (!isHost) return { error: 'Solo l\'host può chiudere la stanza' };
+      s.phase = { type: 'closed' };
+      s.closed = true;
       return { ok: true };
     }
     case 'ready':
@@ -729,6 +745,7 @@ function computeWinners(s, result) {
   const g = s.game;
   const ps = gamers(s);
   let w = [];
+  if (result.winner === 'interrotta') return [];
   if (result.winner === 'villaggio') w = ps.filter((p) => ROLES[p.role].team === 'villaggio');
   else if (result.winner === 'lupi') w = ps.filter((p) => p.everPack || p.role === 'assassino' || p.role === 'cacciatore');
   else if (result.winner === 'zombie') w = ps.filter((p) => p.id === g.zombieWin);
@@ -743,7 +760,7 @@ function endGame(s, result) {
   g.result = result;
   result.winners = computeWinners(s, result);
   s.phase = { type: 'end', result };
-  const k = { villaggio: 'fine_villaggio', lupi: 'fine_lupi', zombie: 'fine_zombie', pareggio: 'fine_pareggio' }[result.winner];
+  const k = { villaggio: 'fine_villaggio', lupi: 'fine_lupi', zombie: 'fine_zombie', pareggio: 'fine_pareggio', interrotta: 'fine_interrotta' }[result.winner];
   cue(s, k);
 }
 
@@ -813,6 +830,7 @@ export function viewFor(s, pid) {
     phase: { type: ph.type, endsAt: ph.endsAt ?? null },
   };
 
+  if (ph.type === 'closed') return v;
   if (ph.type === 'lobby') {
     const n = s.players.length - (isMasterUmano(s) ? 1 : 0);
     v.deckPreview = n >= 1 ? deckSummary(composeDeck(Math.max(n, 1), { mode: s.settings.mode, lupi: s.settings.lupi, specials: s.settings.specials })) : {};

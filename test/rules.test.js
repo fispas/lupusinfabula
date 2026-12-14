@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { makeGame, forceRoles, advanceTo, atStep, byRole, act, viewFor } from './helpers.js';
+import { join as joinGame } from '../public/engine/game.js';
 
 function setup(roles, settings = {}) {
   const s = makeGame(roles.length, { settings });
@@ -203,4 +204,25 @@ test('master umano vede tutti i ruoli, i giocatori no', () => {
   const pv = viewFor(s, s.players[1].id);
   assert.ok(pv.players.every((p) => !p.role));
   assert.equal(s.players.filter((p) => !p.isMaster).length, 6);
+});
+
+test('l\'host termina la partita: ruoli rivelati, nessun vincitore, si può ricominciare', () => {
+  const s = makeGame(4);
+  assert.ok(act(s, s.hostId, { type: 'start' }).ok);
+  assert.ok(act(s, s.players[1].id, { type: 'abort' }).error, 'solo l\'host');
+  assert.ok(act(s, s.hostId, { type: 'abort' }).ok);
+  assert.equal(s.phase.type, 'end');
+  assert.equal(s.phase.result.winner, 'interrotta');
+  assert.deepEqual(s.phase.result.winners, []);
+  assert.ok(viewFor(s, s.players[2].id).players.every((p) => p.role));
+  assert.ok(act(s, s.hostId, { type: 'newgame' }).ok);
+  assert.equal(s.phase.type, 'lobby');
+});
+
+test('l\'host chiude la stanza: nessuno può più entrare', () => {
+  const s = makeGame(3);
+  assert.ok(act(s, s.hostId, { type: 'close' }).ok);
+  assert.equal(viewFor(s, s.players[1].id).phase.type, 'closed');
+  assert.ok(joinGame(s, { token: 'nuovo-token-xxxxxxxx', name: 'Nuovo' }).error);
+  assert.ok(joinGame(s, { token: 'token-1-xxxxxxxx', name: 'G1' }).error);
 });

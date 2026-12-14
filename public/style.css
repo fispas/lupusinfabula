@@ -140,7 +140,7 @@ body.night .answer { background: #5A4F8E; color: #FFF4D6; }
 .banner { text-align: center; padding: 18px; border-radius: 22px; }
 .banner.villaggio { background: var(--mint2); color: #2F5E4A; }
 .banner.lupi { background: var(--rose2); color: #7A2F3E; }
-.banner.zombie, .banner.pareggio { background: var(--lav2); color: #4F3A78; }
+.banner.zombie, .banner.pareggio, .banner.interrotta { background: var(--lav2); color: #4F3A78; }
 .win { outline: 3px solid #F2C94C; }
 .seg { display: flex; background: var(--lav2); border-radius: 99px; padding: 4px; gap: 4px; }
 .seg button { flex: 1; min-height: 40px; padding: 6px 10px; background: transparent; font-size: 15px; }

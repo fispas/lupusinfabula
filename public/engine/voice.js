@@ -126,6 +126,9 @@ export const LINES = {
   fine_zombie: [
     'Tutto il villaggio è infetto. Vince lo Zombie.',
   ],
+  fine_interrotta: [
+    'La partita finisce qui. Il villaggio di Tabula torna a dormire tranquillo.',
+  ],
   fine_pareggio: [
     'La notte non finisce mai, e nessuno prevale. La partita termina in parità.',
   ],

@@ -109,11 +109,23 @@ export class Room extends DurableObject {
     await this.commit();
   }
 
+  // stanza chiusa dall'host: avviso, chiusura delle connessioni e cancellazione dei dati
+  async closeRoom() {
+    const msg = JSON.stringify({ t: 'closed' });
+    for (const ws of this.ctx.getWebSockets()) {
+      try { ws.send(msg); ws.close(1000, 'Stanza chiusa'); } catch { /* già chiuso */ }
+    }
+    await this.ctx.storage.deleteAlarm();
+    await this.ctx.storage.deleteAll();
+    this.s = null;
+  }
+
   async save() {
     await this.ctx.storage.put('s', this.s);
   }
 
   async commit() {
+    if (this.s?.closed) return this.closeRoom();
     await this.save();
     const d = nextDeadline(this.s);
     await this.ctx.storage.setAlarm(d ?? Date.now() + IDLE_TTL);
