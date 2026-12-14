@@ -3,7 +3,7 @@
   "short_name": "Lupus",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#FFF4E8",
-  "theme_color": "#FFF4E8",
+  "background_color": "#EADBB8",
+  "theme_color": "#1F3149",
   "icons": [{ "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml" }]
 }

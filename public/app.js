@@ -1,10 +1,11 @@
 import { ROLES, SPECIAL_ORDER, MIN_PLAYERS, MAX_PLAYERS } from './engine/roles.js';
 import { STEP_LABEL } from './engine/voice.js';
 import * as audio from './audio.js';
-import { cardFront, cardBack, roleArt, roleTeam } from './cards.js';
+import { cardFront, cardBack, roleThumb, roleTeam, preloadCards, GHOST_IMAGE, NARRATOR_IMAGE } from './cards.js';
+import { createFlipCard } from './flipcard.js';
 
 const $app = document.getElementById('app');
-const AV = ['#F7B2C0', '#BFE8D5', '#CFE6F8', '#FCEBA8', '#CDB9F0', '#FFD6BF', '#B9E4E0', '#F3C6E8', '#D9EBB4', '#FFE0A3', '#C9D3F7', '#F2C3B0'];
+const AV = ['#8E3B2E', '#4E6B3A', '#2B4262', '#B48537', '#5A4A78', '#7A5A3A', '#3F6E6A', '#9A5B6E', '#6B7A3A', '#A0703A', '#4A5A8E', '#8A4A32'];
 const NIGHT_PHASES = new Set(['night']);
 
 const st = {
@@ -84,7 +85,8 @@ function onState(v) {
   st.v = v;
   const ph = v.phase;
   const key = `${ph.type}|${ph.step?.key || ''}|${ph.stage || ''}|${v.night}|${v.day}`;
-  if (key !== st.phaseKey) { st.phaseKey = key; st.sel = null; st.carcere = null; }
+  if (key !== st.phaseKey) { st.phaseKey = key; st.sel = null; st.carcere = null; if (st.card && ph.type !== 'reveal') st.card.hide(true); }
+  if (v.me?.role && !st.preloaded) { preloadCards([v.me.role]); st.preloaded = true; }
 
   // voce ed effetti: solo il dispositivo "master", solo i cue nuovi
   const maxSeq = v.cues.length ? v.cues[v.cues.length - 1].seq : 0;
@@ -139,7 +141,7 @@ function render() {
   const v = st.v;
   const nightUI = !!v && NIGHT_PHASES.has(v.phase.type);
   document.body.classList.toggle('night', nightUI);
-  document.querySelector('meta[name=theme-color]').content = nightUI ? '#2B2645' : '#FFF4E8';
+  document.querySelector('meta[name=theme-color]').content = nightUI ? '#15223A' : '#EADBB8';
   if (!st.code) { $app.innerHTML = homeView(); return; }
   if (st.closedRoom) {
     $app.innerHTML = `<div class="logo">${logoSvg()}<h2>La stanza è stata chiusa</h2><p class="muted">L'host ha chiuso la stanza ${esc(st.code)}.</p></div>
@@ -155,12 +157,13 @@ function render() {
     vote1: vote1View, defense: defenseView, vote2: vote2View, execution: executionView, end: endView,
   }[v.phase.type] || (() => ''))();
   $app.innerHTML = header() + body + dock() + sheet();
+  mountCard();
   if (v.phase.type === 'lobby') drawQr();
   tickTimers();
 }
 
 function logoSvg() {
-  return `<svg viewBox="0 0 100 100"><circle cx="50" cy="50" r="46" fill="#E9E0FB"/><circle cx="46" cy="42" r="20" fill="#FFF4D6"/><circle cx="55" cy="36" r="17" fill="#E9E0FB"/><path d="M12 82 L28 58 L38 70 L50 50 L62 68 L72 58 L88 82 Q50 100 12 82 Z" fill="#BFE0D0"/><circle cx="76" cy="26" r="2" fill="#F2C94C"/><circle cx="24" cy="30" r="1.5" fill="#F2C94C"/></svg>`;
+  return `<img class="hero" src="/carte/retro.webp" alt="" width="150">`;
 }
 
 const PHASE_TITLE = {
@@ -192,7 +195,7 @@ function dock() {
 
 // ---------- home / ingresso ----------
 function homeView() {
-  return `<div class="logo">${logoSvg()}<h1>Lupus in Fabula</h1><div class="subtitle">Il villaggio di Tabula ti aspetta</div></div>
+  return `<div class="logo">${logoSvg()}<h1 style="margin-top:18px">Lupus in Fabula</h1><span class="ornament">✦ ☾ ✦</span><div class="subtitle">Il villaggio di Tabula ti aspetta</div></div>
   <div class="panel stack">
     <div><label class="field" for="nm">Il tuo nome</label><input id="nm" type="text" maxlength="18" autocomplete="nickname" value="${esc(st.name)}" placeholder="Fispa"></div>
     <button class="btn-primary btn-block" data-a="create">Crea una stanza</button>
@@ -225,7 +228,7 @@ function lobbyView() {
   let html = v.isHost ? settingsPanel(s) + '<div class="spacer"></div>' : '';
   html += `<div class="panel center stack">
     <div class="muted">Codice stanza</div>
-    <div style="font-size:44px;font-weight:600;letter-spacing:.25em">${esc(v.code)}</div>
+    <div class="room-code">${esc(v.code)}</div>
     <div class="qr" id="qr"></div>
     <div class="row" style="justify-content:center"><button class="btn-mint btn-small" data-a="share" data-link="${esc(link)}">Condividi il link</button></div>
   </div><div class="spacer"></div>
@@ -284,16 +287,40 @@ async function drawQr() {
   if (target) target.innerHTML = q.createSvgTag({ cellSize: 4, margin: 0, scalable: true });
 }
 
-// ---------- carta ----------
+// ---------- carta 3D ----------
+// Un'unica carta che sopravvive ai re-render: lo slot nell'HTML viene riempito dopo ogni render.
 function cardBlock() {
-  const me = st.v.me;
+  if (!st.v.me) return '';
+  return `<div class="fc-wrap" data-card-slot></div><p class="fc-hint muted" id="card-hint"></p>`;
+}
+
+function cardHint() {
+  const me = st.v?.me;
   if (!me) return '';
+  if (!st.revealed) return 'Trascina la carta col dito per girarla, o toccala';
   const extra = [];
-  if (st.revealed && me.alive && me.allies?.length) extra.push(`Il tuo branco: <b>${me.allies.map(nameOf).join(', ')}</b>`);
-  if (st.revealed && me.alive && me.partner) extra.push(`Conosci: <b>${nameOf(me.partner)}</b>`);
-  if (st.revealed && me.role !== me.origRole) extra.push(`Prima eri: ${esc(ROLES[me.origRole].name)}`);
-  return `<div class="card-wrap" data-hold="1"><div class="card ${st.revealed ? 'on' : ''}">${cardBack()}${cardFront(me.role)}</div></div>
-    <p class="center muted" style="min-height:1.5em;font-size:15px">${extra.join('<br>') || (st.revealed ? 'Lascia per nascondere' : '')}</p>`;
+  if (me.alive && me.allies?.length) extra.push(`Il tuo branco: <b>${me.allies.map(nameOf).join(', ')}</b>`);
+  if (me.alive && me.partner) extra.push(`Conosci: <b>${nameOf(me.partner)}</b>`);
+  if (me.role !== me.origRole) extra.push(`Prima eri: ${esc(ROLES[me.origRole].name)}`);
+  extra.push('Si richiude da sola tra qualche secondo');
+  return extra.join('<br>');
+}
+
+function mountCard() {
+  const slot = $app.querySelector('[data-card-slot]');
+  const me = st.v?.me;
+  if (!slot || !me) return;
+  if (!st.card) {
+    st.card = createFlipCard({
+      back: cardBack(), front: cardFront(me.role),
+      onChange: (up) => { st.revealed = up; const h = document.getElementById('card-hint'); if (h) h.innerHTML = cardHint(); },
+    });
+    st.cardRole = me.role;
+  } else if (st.cardRole !== me.role) {
+    st.card.setFront(cardFront(me.role)); st.cardRole = me.role;
+  }
+  slot.appendChild(st.card.el);
+  const h = document.getElementById('card-hint'); if (h) h.innerHTML = cardHint();
 }
 
 function revealView() {
@@ -313,7 +340,7 @@ const ASK = {
 };
 
 function moonSvg() {
-  return `<svg class="moon" viewBox="0 0 100 100" aria-hidden="true"><circle cx="50" cy="50" r="34" fill="#FFF4D6"/><circle cx="64" cy="40" r="30" fill="#2B2645"/><circle cx="22" cy="20" r="1.8" fill="#FFF4D6"/><circle cx="84" cy="74" r="1.4" fill="#E9E0FB"/></svg>`;
+  return `<svg class="moon" viewBox="0 0 100 100" aria-hidden="true"><circle cx="50" cy="50" r="34" fill="#F1E2BC"/><circle cx="64" cy="40" r="30" fill="#15223A"/><circle cx="22" cy="20" r="1.8" fill="#FFF4D6"/><circle cx="84" cy="74" r="1.4" fill="#E9E0FB"/></svg>`;
 }
 
 function nightView() {
@@ -323,11 +350,15 @@ function nightView() {
   const dead = v.me && !v.me.alive;
   // la risposta di stanotte (Veggente, Medium, Copiatore, Lupo bastonato) resta visibile
   const ans = !dead ? lastNoteTonight() : null;
-  return `<div class="big-center">${moonSvg()}
+  return `<div class="big-center">${dead ? ghostCard() : moonSvg()}
     ${ans ? `<div class="answer" style="margin-bottom:14px">${esc(ans)}</div>` : ''}
     <h2>${dead ? 'Sei uno spirito' : 'Occhi chiusi'}</h2>
     <p class="muted">${dead ? 'Resta in silenzio e non rivelare nulla.' : ans ? 'Memorizzala, poi chiudi gli occhi. La trovi anche nel Diario.' : 'Il telefono vibrerà quando sarà il tuo momento.'}</p>
     <p class="muted" style="margin-top:20px">${label}</p></div>`;
+}
+
+function ghostCard() {
+  return `<img src="${GHOST_IMAGE}" alt="Fantasma" style="width:min(52vw,210px);border-radius:12px;box-shadow:0 10px 24px rgba(0,0,0,.4);margin:6px auto 12px;display:block">`;
 }
 
 function targetGrid(ids, { selected, counts } = {}) {
@@ -419,6 +450,7 @@ function discussionView() {
     <p>Discutete: chi di voi nasconde il lupo? Si può dichiarare il proprio ruolo, ma non mostrare la carta.</p>
     ${ph.censured ? `<p class="muted">${nameOf(ph.censured)} oggi è stato zittito: non potrà votare.</p>` : ''}
     ${aliveGrid()}
+    ${!meAlive && v.me ? ghostCard() : ''}
     ${meAlive ? `<button class="${ph.iAmReady ? 'btn-mint' : 'btn-primary'} btn-block" data-a="ready">${ph.iAmReady ? 'Pronto a votare ✓' : 'Sono pronto a votare'}</button>` : '<p class="center muted">Sei uno spirito: ascolta in silenzio.</p>'}
     <p class="center muted">${ph.readyCount} su ${ph.aliveCount} pronti · si vota quando sono pronti più della metà</p></div>`;
 }
@@ -487,7 +519,7 @@ function endView() {
     ${solo.length ? `<p style="font-size:15px">Vincono anche: ${solo.map((id) => `${nameOf(id)} (${esc(ROLES[P(id).role].name)})`).join(', ')}</p>` : ''}</div>
     <div class="spacer"></div>
     <div class="players">${ps.map((p) => `<div class="pl ${p.alive ? '' : 'dead'} ${winners.has(p.id) ? 'win' : ''}">
-      ${roleArt(p.role, 46)}<span class="nm"><b>${esc(p.name)}</b></span><span class="votes">${esc(ROLES[p.role].name)}${p.role !== p.origRole ? `<br>(era ${esc(ROLES[p.origRole].name)})` : ''}</span></div>`).join('')}</div>
+      ${roleThumb(p.role, 46)}<span class="nm"><b>${esc(p.name)}</b></span><span class="votes">${esc(ROLES[p.role].name)}${p.role !== p.origRole ? `<br>(era ${esc(ROLES[p.origRole].name)})` : ''}</span></div>`).join('')}</div>
     <div class="spacer"></div>
     <div class="panel"><h3>Cos'è successo</h3><div class="log">${(v.log || []).map((l) => `<div><span class="muted">${l.day ? `G${l.day}` : `N${l.night}`}</span> ${esc(l.text)}</div>`).join('')}</div></div>
     <div class="spacer"></div>
@@ -511,10 +543,10 @@ function masterView() {
   else if (ph.type === 'execution') now = `<p>Al rogo: ${nameOf(ph.eliminated)}</p>`;
   else if (ph.type === 'end') return endView();
   const mi = v.masterInfo || {};
-  return `<div class="panel stack"><h3>Sei il master</h3>${now}
+  return `<div class="panel stack"><div class="row"><img src="${NARRATOR_IMAGE}" alt="" style="width:72px;border-radius:6px;box-shadow:0 4px 10px rgba(0,0,0,.3)"><h3 class="grow" style="text-align:left">Sei il narratore</h3></div>${now}
     ${ph.type !== 'end' ? '<button class="btn-primary btn-block" data-a="avanti">Avanti</button>' : ''}</div>
     <div class="spacer"></div>
-    <div class="players">${ps.map((p) => `<div class="pl ${p.alive ? '' : 'dead'}">${roleArt(p.role, 40)}<span class="nm"><b>${esc(p.name)}</b></span><span class="votes">${esc(ROLES[p.role].name)}${mi.prisoner === p.id ? ' · in cella' : ''}${(mi.infected || []).includes(p.id) ? ' · infetto' : ''}</span></div>`).join('')}</div>
+    <div class="players">${ps.map((p) => `<div class="pl ${p.alive ? '' : 'dead'}">${roleThumb(p.role, 40)}<span class="nm"><b>${esc(p.name)}</b></span><span class="votes">${esc(ROLES[p.role].name)}${mi.prisoner === p.id ? ' · in cella' : ''}${(mi.infected || []).includes(p.id) ? ' · infetto' : ''}</span></div>`).join('')}</div>
     <div class="spacer"></div>
     <div class="panel"><h3>Registro</h3><div class="log">${(v.log || []).slice().reverse().map((l) => `<div><span class="muted">${l.day ? `G${l.day}` : `N${l.night}`}</span> ${esc(l.text)}</div>`).join('')}</div></div>`;
 }
@@ -552,7 +584,7 @@ function sheet() {
       <button class="btn-mint btn-block" data-a="testvoice">Prova la voce</button>`;
   } else if (st.sheet === 'rules') {
     const keys = Object.keys(ROLES);
-    inner = `<h3>I personaggi</h3>${keys.map((k) => `<div class="row" style="align-items:flex-start;padding:8px 0;border-bottom:1px dashed var(--line)">${roleArt(k, 44)}<div><b>${esc(ROLES[k].name)}</b> <span class="chip ${roleTeam(k)}">${{ villaggio: 'Villaggio', lupi: 'Lupi', solo: 'Solitario' }[roleTeam(k)]}</span><div style="font-size:14px">${esc(ROLES[k].desc)}</div></div></div>`).join('')}`;
+    inner = `<h3>I personaggi</h3>${keys.map((k) => `<div class="row" style="align-items:flex-start;padding:8px 0;border-bottom:1px dashed var(--line)">${roleThumb(k, 44)}<div><b>${esc(ROLES[k].name)}</b> <span class="chip ${roleTeam(k)}">${{ villaggio: 'Villaggio', lupi: 'Lupi', solo: 'Solitario' }[roleTeam(k)]}</span><div style="font-size:14px">${esc(ROLES[k].desc)}</div></div></div>`).join('')}`;
   } else if (st.sheet === 'game') {
     const playing = !['lobby', 'end'].includes(v.phase.type);
     inner = `<h3>Partita</h3>
@@ -641,8 +673,8 @@ const handlers = {
   abort() { st.confirm = null; st.sheet = null; send({ type: 'abort' }); },
   close() { st.confirm = null; send({ type: 'close' }); },
   newgame() { send({ type: 'newgame' }); },
-  sheet(d) { st.sheet = d.s; st.revealed = false; st.confirm = null; render(); },
-  closesheet(d, el, e) { if (e.target.closest('[data-stop]') && el.classList.contains('sheet-bg')) return; st.sheet = null; st.revealed = false; render(); },
+  sheet(d) { st.sheet = d.s; st.confirm = null; st.card?.hide(true); render(); },
+  closesheet(d, el, e) { if (e.target.closest('[data-stop]') && el.classList.contains('sheet-bg')) return; st.sheet = null; st.card?.hide(true); render(); },
   kickask(d) { st.sheet = `kick:${d.id}`; render(); },
   kick(d) { send({ type: 'kick', target: d.id }); st.sheet = null; render(); },
   makehost(d) { send({ type: 'host', target: d.id }); st.sheet = null; render(); },
@@ -684,15 +716,6 @@ $app.addEventListener('keydown', (e) => {
   }
 });
 
-// carta: si vede solo finché il dito preme
-$app.addEventListener('pointerdown', (e) => {
-  if (e.target.closest('[data-hold]')) { e.preventDefault(); st.revealed = true; render(); }
-});
-const hide = () => { if (st.revealed) { st.revealed = false; render(); } };
-document.addEventListener('pointerup', hide);
-document.addEventListener('pointercancel', hide);
-window.addEventListener('blur', hide);
-document.addEventListener('contextmenu', (e) => { if (e.target.closest('[data-hold]')) e.preventDefault(); });
 
 // primo tocco: sblocca l'audio (iOS lo richiede)
 document.addEventListener('pointerdown', () => audio.unlock(), { once: true });

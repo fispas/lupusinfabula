@@ -9,8 +9,8 @@
     "deploy": "wrangler deploy"
   },
   "devDependencies": {
-    "@fontsource/cormorant-garamond": "^5.3.1",
-    "@fontsource/fredoka": "^5.3.1",
+    "@fontsource/alegreya": "^5.3.1",
+    "@fontsource/im-fell-english-sc": "^5.3.1",
     "qrcode-generator": "^2.0.4",
     "wrangler": "^4.173.1",
     "ws": "^8.23.2"

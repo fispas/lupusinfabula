@@ -44,7 +44,7 @@ export const ROLES = {
     desc: 'Se i lupi lo attaccano non muore: dalla notte seguente entra nel branco. Se resta vivo solo con i lupi senza esserci entrato, muore e perde.',
   },
   copiatore: {
-    name: 'Copiatore', team: 'solo',
+    name: 'Mitomane', team: 'solo',
     desc: 'Ogni notte, prima dei lupi, indica un giocatore: se è un lupo o il Veggente ne copia il ruolo per sempre. Se non copia nessuno, perde.',
   },
   matto: {

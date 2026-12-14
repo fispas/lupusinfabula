@@ -5,7 +5,7 @@
 export const STEP_LABEL = {
   duchi: 'Duca e Duchessa',
   amanti: 'Giulietta e Romeo',
-  copiatore: 'Copiatore',
+  copiatore: 'Mitomane',
   bastonato: 'Lupo bastonato',
   carceriere: 'Carceriere',
   prostituta: 'Prostituta',

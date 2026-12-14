@@ -75,7 +75,7 @@ Basate sul regolamento di Lupus in Fabula fornito. Dove il regolamento non è pr
 **Composizione automatica (modalità Estesa)**: 2 lupi fino a 9 giocatori, 3 fino a 14, 4 fino a 20,
 5 fino a 25, 6 oltre. Sempre Veggente, Prostituta e Medium. Poi entrano le figure speciali in quest'ordine,
 lasciando almeno 1–3 Contadini: Guardia, Gufo, Matto, Criceto mannaro, Cappuccetto Rosso, Angelo custode, Avvocato,
-Giulietta e Romeo, Lupo bastonato, Censuratore, Copiatore, Carceriere, Duca e Duchessa, Assassino,
+Giulietta e Romeo, Lupo bastonato, Censuratore, Mitomane (Copiatore), Carceriere, Duca e Duchessa, Assassino,
 Scemo del villaggio, Cieco, Demone, Scrutatore, Zombie, Cacciatore. In modalità **Base** le speciali non ci sono,
 in **Su misura** si scelgono a mano.
 
