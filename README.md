@@ -1,0 +1,116 @@
+# Lupus in Fabula
+
+Web app per giocare a Lupus in Fabula al tavolo, da 6 a 30 giocatori, ognuno col proprio telefono.
+Nessuna registrazione: si crea una stanza, si condivide il link o il QR, ognuno scrive il proprio nome.
+
+- **Master virtuale** con voce (del telefono o preregistrata), oppure **master umano** che vede tutto e fa avanzare le fasi.
+- Notte, alba, dibattito, doppia votazione (sospettati e rogo), eliminazioni e vittoria gestiti dal server.
+- Carte segrete: si vedono solo tenendo premuto. Chi è morto resta all'oscuro.
+- Ambienti di notte e di giorno ed effetti speciali (ululato, campana, tamburo, fuoco) generati nel browser, disattivabili.
+- Mazzo composto in automatico in base ai giocatori, oppure su misura.
+
+## Struttura
+
+```
+public/            sito statico servito da Cloudflare
+  engine/          motore di gioco (condiviso tra server e browser)
+    roles.js       personaggi e composizione del mazzo
+    game.js        macchina a stati, risoluzione della notte, votazioni, vittoria, viste per giocatore
+    voice.js       copione del master
+  app.js           interfaccia
+  audio.js         voce, ambienti ed effetti
+  cards.js         carte e illustrazioni
+  voice/           (opzionale) mp3 generati con scripts/genera-voce.mjs
+src/server/worker.js   Worker + Durable Object (una stanza = un oggetto, WebSocket, timer con alarm)
+scripts/genera-voce.mjs   genera gli mp3 del master con ElevenLabs o Azure
+test/              test delle regole e 500 partite simulate da 6 a 30 giocatori
+```
+
+Lo stato della partita vive solo nel Durable Object: ai telefoni arriva la vista del singolo giocatore,
+quindi nessuno può leggere i ruoli altrui dal traffico di rete.
+
+## Messa online (gratis)
+
+Serve un account Cloudflare (piano Workers Free, nessuna carta).
+
+```bash
+npm install
+npx wrangler login
+npm run deploy
+```
+
+Wrangler stampa l'indirizzo, tipo `https://lupus-in-fabula.<tuo-sottodominio>.workers.dev`.
+Per un dominio tuo: Cloudflare → Workers → lupus-in-fabula → Settings → Domains & Routes.
+
+In locale: `npm run dev` e apri `http://localhost:8787`. Test: `npm test`.
+
+## Voce preregistrata (opzionale)
+
+```bash
+node scripts/genera-voce.mjs            # chiede provider, chiave e voce
+npm run deploy
+```
+
+- ElevenLabs: serve la chiave API e il Voice ID di una voce italiana maschile, calda e profonda.
+- Azure: chiave Speech, regione e voce (predefinita `it-IT-DiegoNeural`, rallentata e abbassata).
+
+Genera 100 frasi in `public/voice/`. Le frasi con i nomi dei giocatori hanno una versione senza nomi (il nome
+compare a schermo). Sul telefono master: Audio → Voce → "Registrata". Se un file manca usa la voce del telefono.
+
+## Come si gioca
+
+1. Uno crea la stanza e fa scansionare il QR. Quel telefono è il **master audio**: mettetelo al centro del tavolo.
+   Si può cambiare dal menu Audio di qualunque telefono.
+2. L'host sceglie modalità, tipo di master e tempi, poi avvia.
+3. Ognuno guarda la propria carta tenendola premuta.
+4. Di notte il master chiama i personaggi uno alla volta. Il telefono di chi deve agire vibra.
+   Ogni turno dura al massimo il tempo impostato (60 s di default) e si chiude appena chi agisce conferma.
+5. All'alba si annunciano i morti. Poi dibattito, prima votazione (i due più votati vanno al rogo),
+   difesa, seconda votazione (chi brucia). Le fasi avanzano quando tutti hanno votato o premuto "Pronto".
+
+## Regole implementate
+
+Basate sul regolamento di Lupus in Fabula fornito. Dove il regolamento non è preciso, la scelta fatta è indicata con ⚑.
+
+**Composizione automatica (modalità Estesa)**: 2 lupi fino a 9 giocatori, 3 fino a 14, 4 fino a 20,
+5 fino a 25, 6 oltre. Sempre Veggente, Prostituta e Medium. Poi entrano le figure speciali in quest'ordine,
+lasciando almeno 1–3 Contadini: Guardia, Gufo, Matto, Criceto mannaro, Cappuccetto Rosso, Angelo custode, Avvocato,
+Giulietta e Romeo, Lupo bastonato, Censuratore, Copiatore, Carceriere, Duca e Duchessa, Assassino,
+Scemo del villaggio, Cieco, Demone, Scrutatore, Zombie, Cacciatore. In modalità **Base** le speciali non ci sono,
+in **Su misura** si scelgono a mano.
+
+**Ordine della notte** ⚑ (il regolamento lascia libero l'ordine, con priorità per chi agisce prima dei lupi):
+Duca e Duchessa (solo la prima notte), Giulietta e Romeo, Copiatore, Lupo bastonato, Carceriere (dalla 2ª notte),
+Prostituta, Guardia, Angelo custode, Lupi, Assassino, Cacciatore, Veggente, Medium (dopo la prima vittima), Gufo,
+Avvocato, Censuratore, Zombie, Scrutatore (notti pari dalla 2ª).
+I personaggi morti o fuori gioco vengono comunque chiamati, con una pausa di durata casuale, così il silenzio non tradisce nessuno.
+
+**Vittoria**: il villaggio vince quando muore l'ultimo lupo. I lupi vincono quando restano solo loro
+(regolamento), oppure, se impostato, quando pareggiano il numero degli altri.
+Matto e Scemo del villaggio vincono se bruciati al rogo. Il Demone vince se ucciso dai lupi dalla 4ª notte.
+Lo Zombie vince se infetta tutti i vivi e la partita finisce. Il Cieco vince con i lupi se resta l'ultimo vivo con il branco.
+Chi vince con la propria squadra vince anche se è morto.
+
+**Votazioni** ⚑: votano solo i vivi non censurati. Nella prima votazione i due più votati salgono al rogo
+(l'Avvocato toglie un voto al suo protetto). Il gufato prende il posto del secondo.
+Nella seconda votano i vivi non sospettati. **Parità: sorteggio.** Voti palesi di default; lo Scrutatore può renderli segreti.
+
+**Interpretazioni** ⚑
+- Prigioniero del Carceriere: non può essere ucciso di notte e la sua azione notturna non ha effetto, senza che lo sappia.
+  Il Veggente in cella riceve "visione offuscata".
+- Guardia, Angelo e Prostituta proteggono solo dall'attacco dei lupi. Assassino e Cacciatore vengono fermati
+  solo dalla Prostituta e dalla cella.
+- Ordine delle protezioni sull'attacco dei lupi: cella, Prostituta, Guardia, Angelo (che muore al posto del protetto).
+- Zombie: immune ai lupi, tranne la notte in cui completa il contagio (in quel caso muore).
+- Giulietta e Romeo: se i lupi attaccano chi dorme fuori casa si salvano entrambi, se attaccano chi ospita muoiono entrambi.
+- Il Medium dice se il morto *era* un lupo (conta anche chi è entrato nel branco).
+- Il Criceto mannaro attaccato dai lupi entra nel branco la notte successiva.
+  Copiatore e Lupo bastonato, se trovano un lupo, entrano nel branco subito.
+- Scemo del villaggio: trattato come il Matto. La clausola "perde se eliminato per sua attività intenzionale"
+  non è verificabile da un'app.
+
+## Crediti
+
+Font Fredoka e Cormorant Garamond (SIL Open Font License), QR con qrcode-generator (MIT).
+Illustrazioni delle carte originali. Lupus in Fabula / Lupus in Tabula è un marchio dei rispettivi proprietari:
+questo progetto è per uso privato tra amici.
