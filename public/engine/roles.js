@@ -32,7 +32,7 @@ export const ROLES = {
     desc: 'Non fa parte del branco. Ogni notte può sparare a un giocatore (si salva se protetto dalla Prostituta). Vince se vincono i lupi.',
   },
   guardia: {
-    name: 'Guardia', team: 'villaggio',
+    name: 'Guardia del corpo', team: 'villaggio',
     desc: 'Ogni notte protegge un giocatore (non sé stessa) dai lupi. Se protegge un lupo, muore.',
   },
   gufo: {

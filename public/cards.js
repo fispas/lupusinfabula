@@ -1,19 +1,19 @@
-// Carte dei personaggi: cornice pastello + piccola illustrazione originale per ruolo.
+// Carte dei personaggi: immagini in /carte, con una carta disegnata di riserva.
 
 import { ROLES } from './engine/roles.js';
 
-// Immagini delle carte disponibili in /carte (le altre usano la carta disegnata).
-// Per aggiungere una carta: metti /carte/<ruolo>.webp e aggiungi qui il ruolo.
-// ruolo -> file in /carte (senza estensione)
-export const CARD_FILES = {
-  lupo: 'lupo', medium: 'medium', guardia: 'guardia', gufo: 'gufo', criceto: 'criceto',
-  prostituta: 'prostituta', assassino: 'assassino', matto: 'matto', copiatore: 'mitomane',
-  indemoniato: 'indemoniato', massone: 'massone', sindaco: 'sindaco',
-};
+// Ogni ruolo ha la sua carta in /carte/<file>.webp (720x1080) e la miniatura in /carte/mini/<file>.webp.
+// Per sostituire una carta basta rimpiazzare i due file con lo stesso nome.
+const FILE_NAME = { copiatore: 'mitomane' };
+export const CARD_FILES = Object.fromEntries(Object.keys(ROLES).map((k) => [k, FILE_NAME[k] || k]));
+// carte disegnate in attesa dell'illustrazione definitiva
+export const PROVISIONAL = new Set(['contadino', 'veggente', 'avvocato', 'demone', 'zombie', 'censuratore', 'cieco', 'duca', 'duchessa', 'carceriere', 'giulietta', 'romeo', 'scrutatore']);
 export const BACK_IMAGE = '/carte/retro.webp';
 export const GHOST_IMAGE = '/carte/fantasma.webp';
 export const NARRATOR_IMAGE = '/carte/narratore.webp';
 export const cardImage = (role) => (CARD_FILES[role] ? `/carte/${CARD_FILES[role]}.webp` : null);
+export const cardMini = (role) => (CARD_FILES[role] ? `/carte/mini/${CARD_FILES[role]}.webp` : null);
+export const miniOf = (src) => src.replace('/carte/', '/carte/mini/');
 
 export const TEAM_COLORS = {
   villaggio: { ink: '#3F5A2E', accent: '#7E9A5E', label: 'Villaggio' },
@@ -64,17 +64,17 @@ export function roleArt(role, size = 100) {
   return `<svg viewBox="0 0 100 100" width="${size}" height="${size}" style="color:${c.ink}" aria-hidden="true">${ART[role] || ART.contadino}</svg>`;
 }
 
-// miniatura: immagine della carta se c'è, altrimenti l'icona
+// miniatura: immagine piccola della carta se c'è, altrimenti l'icona
 export function roleThumb(role, size = 46) {
-  const img = cardImage(role);
-  if (img) return `<img class="thumb" src="${img}" alt="" style="height:${Math.round(size * 1.3)}px" loading="lazy">`;
+  const img = cardMini(role);
+  if (img) return `<img class="thumb" src="${img}" alt="" width="${Math.round(size * 0.87)}" height="${Math.round(size * 1.3)}" loading="lazy" decoding="async">`;
   return roleArt(role, size);
 }
 
 // fronte della carta: immagine fornita, oppure carta disegnata nello stesso stile
 export function cardFront(role) {
   const img = cardImage(role);
-  if (img) return `<img class="fc-img" src="${img}" alt="${ROLES[role].name}" draggable="false">`;
+  if (img) return `<img class="fc-img" src="${img}" alt="${ROLES[role].name}" draggable="false" decoding="async">`;
   const r = ROLES[role];
   const c = TEAM_COLORS[roleTeam(role)];
   return `<div class="vcard" style="--team:${c.ink}">

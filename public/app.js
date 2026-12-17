@@ -1,7 +1,7 @@
 import { ROLES, SPECIAL_ORDER, MIN_PLAYERS, MAX_PLAYERS } from './engine/roles.js';
 import { STEP_LABEL, STYLES, STYLE_KEYS } from './engine/voice.js';
 import * as audio from './audio.js';
-import { cardFront, cardBack, roleThumb, roleTeam, preloadCards, cardImage, GHOST_IMAGE, NARRATOR_IMAGE, BACK_IMAGE, TEAM_COLORS } from './cards.js';
+import { cardFront, cardBack, roleThumb, roleTeam, preloadCards, cardImage, miniOf, PROVISIONAL, GHOST_IMAGE, NARRATOR_IMAGE, BACK_IMAGE, TEAM_COLORS } from './cards.js';
 import { createFlipCard } from './flipcard.js';
 
 const $app = document.getElementById('app');
@@ -603,12 +603,12 @@ function galleryView() {
     const name = extra ? extra.name : ROLES[sel].name;
     const desc = extra ? extra.desc : ROLES[sel].desc;
     const team = extra ? null : roleTeam(sel);
-    const missing = !extra && !cardImage(sel);
+    const missing = !extra && PROVISIONAL.has(sel);
     return `<div class="gallery"><div class="gallery-in">
       <div class="row"><button class="btn-ghost btn-small" data-a="galleryBack">‹ Tutte le carte</button><span class="grow"></span><button class="btn-ghost btn-small" data-a="galleryClose">Chiudi</button></div>
       <div class="fc-wrap" data-gallery-slot style="margin-top:14px"></div>
       <h2 class="center" style="margin-top:22px">${esc(name)}</h2>
-      ${team ? `<p class="center"><span class="chip ${team}">${TEAM_COLORS[team].label}</span>${missing ? ' <span class="chip">illustrazione in arrivo</span>' : ''}</p>` : ''}
+      ${team ? `<p class="center"><span class="chip ${team}">${TEAM_COLORS[team].label}</span>${missing ? ' <span class="chip">illustrazione provvisoria</span>' : ''}</p>` : ''}
       <p class="center" style="max-width:420px;margin:8px auto">${esc(desc)}</p>
       <p class="center muted" style="font-size:14px">Trascina o tocca la carta per girarla</p>
     </div></div>`;
@@ -624,7 +624,7 @@ function galleryView() {
 }
 
 function galleryTile(key, name, img) {
-  const face = img ? `<img src="${img}" alt="" loading="lazy">` : `<div class="gal-fallback">${roleThumb(key, 56)}</div>`;
+  const face = img ? `<img src="${miniOf(img)}" alt="" loading="lazy" decoding="async" width="240" height="360">` : `<div class="gal-fallback">${roleThumb(key, 56)}</div>`;
   return `<button class="gal-tile" data-a="galleryOpen" data-k="${key}">${face}<span>${esc(name)}</span></button>`;
 }
 
