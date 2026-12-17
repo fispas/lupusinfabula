@@ -113,3 +113,42 @@ test('500 partite simulate terminano senza fughe di informazioni', () => {
   }
   console.log(`partite: ${games}`, ends);
 });
+
+test('200 partite con pause, minuti in più e ritiri casuali non si bloccano', () => {
+  let games = 0;
+  for (let n = MIN_PLAYERS + 2; n <= 22; n += 2) {
+    for (let k = 0; k < 20; k++) {
+      const seed = 77000 + n * 100 + k;
+      const r = mulberry(seed);
+      const s = makeGame(n, { seed, settings: { mode: 'estesa' } });
+      assert.ok(act(s, s.hostId, { type: 'start' }).ok);
+      let it = 0;
+      while (s.phase.type !== 'end') {
+        const x = r();
+        if (x < 0.03) {
+          act(s, s.hostId, { type: 'pause' });
+          tick(s, s.now + 60000);
+          assertNoLeak(s);
+          act(s, s.hostId, { type: 'resume' });
+        } else if (x < 0.05) act(s, s.hostId, { type: 'extend' });
+        else if (x < 0.065) {
+          const al = s.players.filter((p) => p.alive && !p.isMaster && p.id !== s.hostId);
+          if (al.length) act(s, s.hostId, { type: 'retire', target: pick(r, al).id });
+        } else if (x < 0.08) act(s, s.hostId, { type: 'avanti' });
+        if (s.phase.type === 'end') break; // un ritiro può chiudere la partita
+        botTurn(s, r);
+        if (it % 4 === 0) assertNoLeak(s);
+        if (s.phase.type === 'end') break;
+        const d = nextDeadline(s);
+        assert.ok(d != null, `bloccato in ${s.phase.type}`);
+        tick(s, Math.max(s.now, d));
+        it++;
+        assert.ok(it < 20000, `partita infinita n=${n} seed=${seed}`);
+      }
+      // nessun ritirato resta vivo, nessun morto vince da vivo
+      for (const p of s.players) if (p.retired) assert.ok(!p.alive);
+      games++;
+    }
+  }
+  console.log(`partite con imprevisti: ${games}`);
+});

@@ -8,6 +8,7 @@ const SS = (k, v) => { try { localStorage.setItem('lupus:' + k, JSON.stringify(v
 
 export const prefs = {
   master: LS('audioMaster', null),   // questo dispositivo parla? null = decide l'host
+  masterTv: LS('audioMasterTv', null), // lo schermo condiviso parla? null = sì
   voice: LS('voice', true),
   ambient: LS('ambient', true),
   fx: LS('fx', true),
@@ -21,7 +22,7 @@ export async function detectVoiceMode() {
   return prefs.voiceMode;
 }
 
-export function setPref(k, v) { prefs[k] = v; SS(k === 'master' ? 'audioMaster' : k, v); applyMix(); }
+export function setPref(k, v) { prefs[k] = v; SS({ master: 'audioMaster', masterTv: 'audioMasterTv' }[k] || k, v); applyMix(); }
 
 let ctx = null, master = null, ambBus = null, fxBus = null;
 let current = null; // { kind, nodes, gain }

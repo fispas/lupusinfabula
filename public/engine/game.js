@@ -74,7 +74,16 @@ export function createGame({ code, seed = 1, now = 0 }) {
 
 const AVATARS = 12;
 
-export function join(s, { token, name }, now = s.now) {
+// PIN di rientro: 4 cifre ricavate dal token (segreto del dispositivo), senza toccare il generatore casuale
+function pinFor(token) {
+  let h = 2166136261;
+  for (let i = 0; i < token.length; i++) { h ^= token.charCodeAt(i); h = Math.imul(h, 16777619) >>> 0; }
+  return String(h % 10000).padStart(4, '0');
+}
+const PIN_TRIES = 6;
+const PIN_LOCK_MS = 10 * 60 * 1000;
+
+export function join(s, { token, name, pin }, now = s.now) {
   s.now = now;
   if (!token || typeof token !== 'string' || token.length < 8) return { error: 'Token non valido' };
   if (s.closed) return { error: 'La stanza è stata chiusa' };
@@ -84,7 +93,25 @@ export function join(s, { token, name }, now = s.now) {
     existing.connected = true;
     return { ok: true, pid: existing.id };
   }
-  if (s.phase.type !== 'lobby') return { error: 'La partita è già iniziata' };
+  // rientro da un altro telefono: nome + PIN
+  if (pin != null && pin !== '') {
+    const nm = cleanName(name).toLowerCase();
+    const q = s.players.find((p) => p.name.toLowerCase() === nm);
+    if (!q) return { error: 'Nessun giocatore con questo nome', canRejoin: true };
+    if ((q.pinLockUntil || 0) > now) return { error: 'Troppi tentativi: riprova tra qualche minuto', canRejoin: true };
+    if (String(pin).trim() !== q.pin) {
+      q.pinFails = (q.pinFails || 0) + 1;
+      if (q.pinFails >= PIN_TRIES) { q.pinLockUntil = now + PIN_LOCK_MS; q.pinFails = 0; }
+      return { error: 'PIN sbagliato', canRejoin: true };
+    }
+    q.pinFails = 0;
+    q.token = token;
+    q.pin = pinFor(token);
+    q.connected = true;
+    q.offSince = null;
+    return { ok: true, pid: q.id, rebound: true };
+  }
+  if (s.phase.type !== 'lobby') return { error: 'La partita è già iniziata', canRejoin: true };
   const nm = cleanName(name);
   if (!nm) return { error: 'Scegli un nome' };
   if (s.players.some((p) => p.name.toLowerCase() === nm.toLowerCase())) return { error: 'Nome già usato' };
@@ -101,7 +128,7 @@ function newPlayer(s, token, name) {
   let avatar = 0;
   for (let i = 0; i < AVATARS; i++) if (!used.has(i)) { avatar = i; break; }
   return {
-    id: `p${s.nextId++}`, token, name, avatar, connected: true, isMaster: false,
+    id: `p${s.nextId++}`, token, pin: pinFor(token), name, avatar, connected: true, isMaster: false,
     alive: true, role: null, origRole: null, pack: false, everPack: false,
     joinPending: false, notes: [], hits: 0,
     deathCause: null, deathNight: null, deathDay: null,
@@ -112,10 +139,14 @@ function cleanName(n) {
   return String(n || '').replace(/[\u0000-\u001f<>]/g, '').trim().slice(0, 18);
 }
 
-export function setConnected(s, pid, on) {
+export function setConnected(s, pid, on, now = s.now) {
   const p = P(s, pid);
-  if (p) p.connected = on;
+  if (!p) return;
+  p.connected = on;
+  p.offSince = on ? null : now;
 }
+
+const HOST_GRACE_MS = 30000;
 
 // ---------- azioni ----------
 export function act(s, pid, a, now = s.now) {
@@ -170,19 +201,70 @@ export function act(s, pid, a, now = s.now) {
     case 'close': {
       // l'host chiude la stanza: tutti fuori, dati cancellati dal server
       if (!isHost) return { error: 'Solo l\'host può chiudere la stanza' };
+      s.paused = null;
       s.phase = { type: 'closed' };
       s.closed = true;
       return { ok: true };
     }
+    case 'claimhost': {
+      // l'host è sparito: un altro giocatore prende il comando
+      if (isHost) return { error: 'Sei già l\'host' };
+      const h = P(s, s.hostId);
+      if (h && h.connected) return { error: 'L\'host è collegato' };
+      if (h && s.now - (h.offSince ?? 0) < HOST_GRACE_MS) return { error: 'Aspetta qualche secondo: l\'host potrebbe rientrare' };
+      s.hostId = pid;
+      return { ok: true };
+    }
+    case 'pause': {
+      if (!isHost) return { error: 'Solo l\'host può mettere in pausa' };
+      if (['lobby', 'end', 'closed'].includes(ph.type)) return { error: 'Nessuna partita in corso' };
+      if (s.paused) return { error: 'La partita è già in pausa' };
+      s.paused = { at: s.now, left: ph.endsAt != null ? Math.max(0, ph.endsAt - s.now) : null };
+      ph.endsAt = null;
+      return { ok: true };
+    }
+    case 'resume': {
+      if (!isHost) return { error: 'Solo l\'host' };
+      if (!s.paused) return { error: 'La partita non è in pausa' };
+      const left = s.paused.left;
+      s.paused = null;
+      if (left != null) { ph.endsAt = s.now + Math.max(left, 3000); tick(s, s.now); }
+      return { ok: true };
+    }
+    case 'extend': {
+      // un minuto in più per dibattito, difesa, votazioni o per guardare la carta
+      if (!isHost) return { error: 'Solo l\'host' };
+      if (!['reveal', 'discussion', 'defense', 'vote1', 'vote2'].includes(ph.type)) return { error: 'Non ora' };
+      const cap = 15 * 60 * 1000;
+      if (s.paused) { if (s.paused.left != null) s.paused.left = Math.min(cap, s.paused.left + 60000); }
+      else if (ph.endsAt != null) ph.endsAt = Math.min(s.now + cap, ph.endsAt + 60000);
+      return { ok: true };
+    }
+    case 'retire': {
+      // un giocatore se ne va: l'host lo toglie dal gioco (conta come morto)
+      if (!isHost) return { error: 'Solo l\'host' };
+      if (['lobby', 'end', 'closed'].includes(ph.type)) return { error: 'Non ora' };
+      const t = P(s, a.target);
+      if (!t || t.isMaster || !t.alive) return { error: 'Giocatore non valido' };
+      retirePlayer(s, t);
+      return { ok: true };
+    }
     case 'ready':
+      if (s.paused) return { error: 'Partita in pausa' };
       return actReady(s, p);
     case 'night':
+      if (s.paused) return { error: 'Partita in pausa' };
       return actNight(s, p, a.choice);
     case 'vote':
+      if (s.paused) return { error: 'Partita in pausa' };
       return actVote(s, p, a.target);
     case 'avanti': {
-      if (!(isMasterUmano(s) && p.isMaster)) return { error: 'Solo il master' };
-      if (['lobby', 'end'].includes(ph.type)) return { error: 'Niente da saltare' };
+      // master umano: sempre. Master virtuale: l'host può saltare le attese di giorno
+      if (s.paused) return { error: 'Partita in pausa' };
+      if (['lobby', 'end', 'closed'].includes(ph.type)) return { error: 'Niente da saltare' };
+      const human = isMasterUmano(s) && p.isMaster;
+      const hostSkip = !isMasterUmano(s) && isHost && ['reveal', 'dawn', 'discussion', 'defense', 'execution'].includes(ph.type);
+      if (!human && !hostSkip) return { error: 'Non consentito' };
       ph.endsAt = s.now;
       tick(s, s.now);
       return { ok: true };
@@ -223,7 +305,7 @@ function start(s) {
   const deck = shuffle(s, composeDeck(ps.length, { mode: s.settings.mode, lupi: s.settings.lupi, specials: s.settings.specials }));
   ps.forEach((p, i) => {
     Object.assign(p, {
-      alive: true, role: deck[i], origRole: deck[i], pack: !!ROLES[deck[i]].pack, joinPending: false,
+      alive: true, retired: false, role: deck[i], origRole: deck[i], pack: !!ROLES[deck[i]].pack, joinPending: false,
       notes: [], hits: 0, deathCause: null, deathNight: null, deathDay: null,
     });
     p.everPack = p.pack;
@@ -242,9 +324,10 @@ function start(s) {
 
 function toLobby(s) {
   for (const p of s.players) {
-    Object.assign(p, { isMaster: false, alive: true, role: null, origRole: null, pack: false, everPack: false, notes: [], joinPending: false });
+    Object.assign(p, { isMaster: false, alive: true, retired: false, role: null, origRole: null, pack: false, everPack: false, notes: [], joinPending: false });
   }
   s.game = null;
+  s.paused = null;
   s.phase = { type: 'lobby' };
   s.log = [];
 }
@@ -255,7 +338,7 @@ function actReady(s, p) {
   if (ph.type === 'reveal') {
     if (p.isMaster) return { error: 'Il master non gioca' };
     ph.ready[p.id] = true;
-    if (gamers(s).every((x) => ph.ready[x.id])) ph.endsAt = s.now;
+    if (alive(s).every((x) => ph.ready[x.id])) ph.endsAt = s.now;
   } else if (ph.type === 'discussion') {
     if (!p.alive || p.isMaster) return { error: 'Non puoi' };
     ph.ready[p.id] = !ph.ready[p.id];
@@ -680,6 +763,71 @@ function actVote(s, p, target) {
   return { ok: true };
 }
 
+// ---------- ritiro di un giocatore ----------
+function finishNow(s) {
+  if (s.paused) { if (s.paused.left != null) s.paused.left = 0; return; }
+  s.phase.endsAt = s.now;
+  tick(s, s.now);
+}
+
+function retirePlayer(s, t) {
+  const g = s.game;
+  const ph = s.phase;
+  t.alive = false; t.retired = true; t.deathCause = 'ritirato';
+  if (ph.type === 'night' || ph.type === 'reveal') t.deathNight = g.night; else t.deathDay = g.day;
+  log(s, `${t.name} lascia la partita (era ${ROLES[t.role].name})`, false);
+  cleanupAfterDeaths(s);
+  if (ph.type !== 'night') {
+    // di notte la vittoria si controlla all'alba, per non interrompere i turni a metà
+    const r = checkWin(s);
+    if (r) return endGame(s, r);
+  }
+  switch (ph.type) {
+    case 'reveal':
+      if (alive(s).every((x) => ph.ready[x.id])) finishNow(s);
+      break;
+    case 'night': {
+      if (ph.stage !== 'act') break;
+      const st = ph.steps[ph.idx];
+      if (!st.actors.includes(t.id)) break;
+      st.actors = st.actors.filter((id) => id !== t.id);
+      delete st.choices[t.id];
+      const done = st.key === 'lupi' ? st.actors.every((id) => st.choices[id]) && agreed(st) : st.actors.every((id) => st.choices[id]);
+      if (done) finishNow(s);
+      break;
+    }
+    case 'discussion': {
+      const n = alive(s).filter((x) => ph.ready[x.id]).length;
+      if (n > alive(s).length / 2) finishNow(s);
+      break;
+    }
+    case 'vote1': case 'vote2':
+      ph.eligible = ph.eligible.filter((id) => id !== t.id);
+      delete ph.votes[t.id];
+      if (ph.eligible.every((id) => ph.votes[id])) finishNow(s);
+      break;
+    case 'defense':
+      if (ph.nominees.every((id) => ph.ready[id] || !P(s, id).alive)) finishNow(s);
+      break;
+    default: break;
+  }
+}
+
+// ---------- classifica della serata ----------
+function recordStats(s, result) {
+  if (result.winner === 'interrotta') return;
+  s.stats = s.stats || {};
+  const w = new Set(result.winners || []);
+  for (const p of gamers(s)) {
+    const r = (s.stats[p.id] = s.stats[p.id] || { name: p.name, games: 0, wins: 0, wolf: 0 });
+    r.name = p.name;
+    r.games += 1;
+    if (w.has(p.id)) r.wins += 1;
+    if (p.everPack) r.wolf += 1;
+  }
+  s.gamesPlayed = (s.gamesPlayed || 0) + 1;
+}
+
 function tally(votes) {
   const t = {};
   for (const v of Object.values(votes)) t[v] = (t[v] || 0) + 1;
@@ -725,8 +873,17 @@ function finishVote2(s) {
   // il voto del Sindaco vale doppio nel ballottaggio
   const t = {};
   for (const [voter, target] of Object.entries(ph.votes)) t[target] = (t[target] || 0) + (P(s, voter)?.role === 'sindaco' ? 2 : 1);
-  const max = Math.max(0, ...ph.nominees.map((id) => t[id] || 0));
-  const top = ph.nominees.filter((id) => (t[id] || 0) === max);
+  const noms = ph.nominees.filter((id) => P(s, id)?.alive);
+  if (noms.length === 0) {
+    // i sospettati hanno lasciato la partita: nessun rogo oggi
+    g.today = null;
+    log(s, 'Nessuno sale sul rogo: i sospettati hanno lasciato la partita', false);
+    const r0 = checkWin(s);
+    if (r0) return endGame(s, r0);
+    return startNight(s);
+  }
+  const max = Math.max(0, ...noms.map((id) => t[id] || 0));
+  const top = noms.filter((id) => (t[id] || 0) === max);
   const elim = P(s, top[rint(s, 0, top.length - 1)]);
   elim.alive = false; elim.deathCause = 'rogo'; elim.deathDay = g.day;
   log(s, `${elim.name} (${ROLES[elim.role].name}) viene bruciato al rogo`, false);
@@ -775,7 +932,9 @@ function endGame(s, result) {
   const g = s.game;
   g.result = result;
   result.winners = computeWinners(s, result);
+  s.paused = null;
   s.phase = { type: 'end', result };
+  recordStats(s, result);
   const k = { villaggio: 'fine_villaggio', lupi: 'fine_lupi', zombie: 'fine_zombie', pareggio: 'fine_pareggio', interrotta: 'fine_interrotta' }[result.winner];
   cue(s, k);
 }
@@ -834,6 +993,7 @@ export function viewFor(s, pid) {
 
   const players = s.players.map((p) => {
     const o = { id: p.id, name: p.name, avatar: p.avatar, connected: p.connected, alive: p.alive, isHost: p.id === s.hostId, isMaster: p.isMaster };
+    if (p.retired) o.retired = true;
     if (seeAll && p.role) {
       Object.assign(o, { role: p.role, origRole: p.origRole, pack: p.everPack, deathCause: p.deathCause });
     }
@@ -844,7 +1004,16 @@ export function viewFor(s, pid) {
     code: s.code, now: s.now, you: pid, isHost: s.hostId === pid, isMaster: master,
     settings: s.settings, players, cues: s.cues.slice(-12),
     phase: { type: ph.type, endsAt: ph.endsAt ?? null },
+    paused: !!s.paused,
   };
+  if (me) v.pin = me.pin;
+  const host = P(s, s.hostId);
+  v.hostAway = !!(host && !host.connected);
+  if (v.hostAway) v.hostOffSince = host.offSince ?? 0;
+  if (s.stats && (ph.type === 'lobby' || ph.type === 'end')) {
+    v.stats = Object.entries(s.stats).map(([id, r]) => ({ id, ...r })).sort((a, b) => b.wins - a.wins || a.games - b.games || a.name.localeCompare(b.name));
+    v.gamesPlayed = s.gamesPlayed || 0;
+  }
 
   if (ph.type === 'closed') return v;
   if (ph.type === 'lobby') {
@@ -884,6 +1053,7 @@ export function viewFor(s, pid) {
       // il timer del passo lo vedono solo chi agisce e il master: la durata dei passi "finti"
       // (ruoli morti o assenti) non deve trapelare
       if (ph.stage === 'act' && !iAct && !master) P2.endsAt = null;
+      P2.hideLeft = ph.stage === 'act' && !iAct && !master;
       if (master && st) P2.masterStep = { key: st.key, real: st.real, actors: st.actors, choices: st.choices };
       break;
     }
@@ -920,6 +1090,11 @@ export function viewFor(s, pid) {
     v.log = s.log;
     v.masterInfo = g ? { prisoner: g.prisoner, infected: g.infected, houses: g.houses, today: g.today, soloWins: g.soloWins } : null;
   }
+  if (s.paused) {
+    // in pausa: il tempo rimasto si vede solo dove si vedrebbe il timer
+    v.phase.pausedLeft = P2.hideLeft ? null : s.paused.left;
+  }
+  delete P2.hideLeft;
   return v;
 }
 

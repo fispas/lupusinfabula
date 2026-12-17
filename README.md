@@ -1,11 +1,15 @@
 # Lupus in Fabula
 
-Web app per giocare a Lupus in Fabula al tavolo, da 6 a 30 giocatori, ognuno col proprio telefono.
+Web app per giocare a Lupus in Fabula al tavolo, da 6 a 30 giocatori (in fase di prova ne bastano 2), ognuno col proprio telefono.
 Nessuna registrazione: si crea una stanza, si condivide il link o il QR, ognuno scrive il proprio nome.
 
 - **Master virtuale** con voce (del telefono o preregistrata), oppure **master umano** che vede tutto e fa avanzare le fasi.
 - Notte, alba, dibattito, doppia votazione (sospettati e rogo), eliminazioni e vittoria gestiti dal server.
-- Carte segrete: si vedono solo tenendo premuto. Chi è morto resta all'oscuro.
+- Carte segrete in 3D: si girano col dito (lento o con uno swipe) e si richiudono da sole. Chi è morto resta all'oscuro.
+- **Schermo condiviso**: una TV o un PC aperto su `/CODICE/tv` mostra fasi, timer, morti e votazioni (mai i ruoli) e fa da voce del master.
+- L'host può **mettere in pausa**, dare **un minuto in più**, **saltare le attese** di giorno e **far uscire** chi lascia il tavolo.
+- Chi cambia telefono rientra in partita con nome e **PIN** (lo trova sotto la propria carta).
+- **Classifica della serata** tra una partita e l'altra, guida **Come si gioca** e galleria delle carte.
 - Ambienti di notte e di giorno ed effetti speciali (ululato, campana, tamburo, fuoco) generati nel browser, disattivabili.
 - Mazzo composto in automatico in base ai giocatori, oppure su misura.
 
@@ -20,10 +24,12 @@ public/            sito statico servito da Cloudflare
   app.js           interfaccia
   audio.js         voce, ambienti ed effetti
   cards.js         carte e illustrazioni
+  flipcard.js      carta 3D da girare col dito
+  carte/           carte (720x1080) e miniature in carte/mini
   voice/           (opzionale) mp3 generati con scripts/genera-voce.mjs
 src/server/worker.js   Worker + Durable Object (una stanza = un oggetto, WebSocket, timer con alarm)
 scripts/genera-voce.mjs   genera gli mp3 del master con ElevenLabs o Azure
-test/              test delle regole e 500 partite simulate da 6 a 30 giocatori
+test/              test delle regole, della gestione partita e centinaia di partite simulate
 ```
 
 Lo stato della partita vive solo nel Durable Object: ai telefoni arriva la vista del singolo giocatore,
@@ -74,13 +80,27 @@ Voce sintetizzata con ElevenLabs o Azure AI Speech (se generata).
 ## Come si gioca
 
 1. Uno crea la stanza e fa scansionare il QR. Quel telefono è il **master audio**: mettetelo al centro del tavolo.
-   Si può cambiare dal menu Audio di qualunque telefono.
+   Si può cambiare dal menu Audio di qualunque telefono. Se aprite `/CODICE/tv` su una TV o un PC,
+   la voce esce da lì (basta toccare "attiva la voce" la prima volta).
 2. L'host sceglie modalità, tipo di master e tempi, poi avvia.
-3. Ognuno guarda la propria carta tenendola premuta.
+3. Ognuno gira la propria carta col dito per guardarla. Sotto la carta c'è il PIN per rientrare da un altro telefono.
 4. Di notte il master chiama i personaggi uno alla volta. Il telefono di chi deve agire vibra.
    Ogni turno dura al massimo il tempo impostato (60 s di default) e si chiude appena chi agisce conferma.
 5. All'alba si annunciano i morti. Poi dibattito, prima votazione (i due più votati vanno al rogo),
    difesa, seconda votazione (chi brucia). Le fasi avanzano quando tutti hanno votato o premuto "Pronto".
+6. L'host ha sempre a portata di mano Pausa, +1 min, Avanti (di giorno, col master virtuale) e, nel menu ⋯,
+   l'uscita di un giocatore, la fine anticipata della partita e la chiusura della stanza.
+   Se l'host resta scollegato per più di 30 secondi, chiunque può prendere il suo posto.
+
+## Carte
+
+Ogni ruolo ha la sua carta in `public/carte/<ruolo>.webp` (720×1080, angoli trasparenti) e la miniatura
+in `public/carte/mini/<ruolo>.webp` (240×360). Il Mitomane usa `mitomane.webp`. Per sostituire una carta
+basta rimpiazzare i due file con lo stesso nome.
+
+Carte **provvisorie** (disegnate nello stesso stile, in attesa dell'illustrazione definitiva):
+Contadino, Veggente, Avvocato, Demone, Zombie, Censuratore, Cieco, Duca, Duchessa, Carceriere,
+Giulietta, Romeo, Scrutatore. Quando arrivano quelle vere, togliere il ruolo da `PROVISIONAL` in `public/cards.js`.
 
 ## Regole implementate
 
@@ -115,6 +135,13 @@ Massoni (si riconoscono la prima notte), Sindaco (voto doppio nel ballottaggio).
 **Regola della Prostituta**: se di notte protegge un lupo muore; all'alba la sua morte è annunciata "per cause ignote"
 e solo il Medium, interrogandola, scopre che è morta per aver protetto un lupo.
 
+**Gestione della partita** ⚑
+- In pausa il tempo si ferma e nessuno può agire; alla ripresa il timer riparte da dove era.
+- Chi esce dalla partita conta come morto (non dà vittorie a nessuno da vivo), la sua carta resta segreta fino alla fine
+  e non blocca più turni notturni, votazioni e difese. Se escono entrambi i sospettati, quel giorno non brucia nessuno.
+  Di notte l'eventuale vittoria si controlla all'alba, per non interrompere i turni.
+- Il PIN di rientro è di 4 cifre: dopo 6 tentativi sbagliati il rientro con quel nome si blocca per 10 minuti.
+
 **Interpretazioni** ⚑
 - Prigioniero del Carceriere: non può essere ucciso di notte e la sua azione notturna non ha effetto, senza che lo sappia.
   Il Veggente in cella riceve "visione offuscata".
@@ -131,6 +158,6 @@ e solo il Medium, interrogandola, scopre che è morta per aver protetto un lupo.
 
 ## Crediti
 
-Font Fredoka e Cormorant Garamond (SIL Open Font License), QR con qrcode-generator (MIT).
+Font IM Fell English SC e Alegreya (SIL Open Font License), QR con qrcode-generator (MIT).
 Illustrazioni delle carte originali. Lupus in Fabula / Lupus in Tabula è un marchio dei rispettivi proprietari:
 questo progetto è per uso privato tra amici.

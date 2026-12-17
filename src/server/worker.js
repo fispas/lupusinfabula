@@ -64,10 +64,22 @@ export class Room extends DurableObject {
     const att = ws.deserializeAttachment() || {};
     tick(this.s, now);
 
-    if (m.t === 'hello') {
-      const r = join(this.s, { token: m.token, name: m.name }, now);
-      if (r.error) { ws.send(JSON.stringify({ t: 'error', error: r.error, fatal: true })); return; }
+    if (m.t === 'hello' && m.tv) {
+      // schermo condiviso (TV/PC): vede solo ciò che è pubblico, non gioca
+      if (this.s.closed) { ws.send(JSON.stringify({ t: 'error', error: 'La stanza è stata chiusa', fatal: true })); return; }
+      ws.serializeAttachment({ pid: null, tv: true });
+    } else if (m.t === 'hello') {
+      const r = join(this.s, { token: m.token, name: m.name, pin: m.pin }, now);
+      if (r.error) { ws.send(JSON.stringify({ t: 'error', error: r.error, fatal: true, canRejoin: !!r.canRejoin })); return; }
       ws.serializeAttachment({ pid: r.pid });
+      if (r.rebound) {
+        // rientro da un altro telefono: il vecchio dispositivo viene scollegato
+        const msg = JSON.stringify({ t: 'error', error: 'Sei rientrato da un altro telefono', fatal: true });
+        for (const w of this.ctx.getWebSockets()) {
+          if (w === ws || (w.deserializeAttachment() || {}).pid !== r.pid) continue;
+          try { w.serializeAttachment({ pid: null }); w.send(msg); w.close(4001, 'Rientrato altrove'); } catch { /* */ }
+        }
+      }
     } else if (m.t === 'act') {
       if (!att.pid) return;
       const r = act(this.s, att.pid, m.a, now);
@@ -84,10 +96,16 @@ export class Room extends DurableObject {
 
   async webSocketClose(ws) {
     const att = ws.deserializeAttachment() || {};
+    if (att.tv && this.s && !this.s.closed) {
+      // lo schermo condiviso se ne va: i telefoni tornano a decidere chi fa la voce
+      ws.serializeAttachment({ pid: null });
+      await this.commit();
+      return;
+    }
     if (!att.pid || !this.s) return;
     const still = this.ctx.getWebSockets().some((w) => w !== ws && (w.deserializeAttachment() || {}).pid === att.pid);
     if (!still) {
-      setConnected(this.s, att.pid, false);
+      setConnected(this.s, att.pid, false, Date.now());
       await this.commit();
     }
   }
@@ -130,11 +148,21 @@ export class Room extends DurableObject {
     const d = nextDeadline(this.s);
     await this.ctx.storage.setAlarm(d ?? Date.now() + IDLE_TTL);
     const now = Date.now();
-    for (const ws of this.ctx.getWebSockets()) {
-      const { pid } = ws.deserializeAttachment() || {};
-      if (!pid) continue;
+    const sockets = this.ctx.getWebSockets();
+    const tvCount = sockets.filter((w) => (w.deserializeAttachment() || {}).tv).length;
+    let tvView = null;
+    for (const ws of sockets) {
+      const { pid, tv } = ws.deserializeAttachment() || {};
+      if (!pid && !tv) continue;
       try {
-        ws.send(JSON.stringify({ t: 'state', serverNow: now, v: viewFor(this.s, pid) }));
+        if (tv) {
+          if (!tvView) { const v = viewFor(this.s, null); v.tvCount = tvCount; tvView = JSON.stringify({ t: 'state', serverNow: now, v }); }
+          ws.send(tvView);
+        } else {
+          const v = viewFor(this.s, pid);
+          v.tvCount = tvCount; // se c'è uno schermo condiviso, la voce esce da lì
+          ws.send(JSON.stringify({ t: 'state', serverNow: now, v }));
+        }
       } catch { /* socket chiuso */ }
     }
   }
