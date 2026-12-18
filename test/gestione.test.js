@@ -188,3 +188,59 @@ test('vista TV: nessun ruolo prima della fine, nessun PIN, timer notturni nascos
   }
   if (s.phase.type === 'end') assert.ok(viewFor(s, null).players.every((p) => p.role));
 });
+
+test('notte anti-sbirciata e videochiamata: impostazioni', () => {
+  const s = makeGame(4);
+  assert.equal(s.settings.antiPeek, false, 'di default toccano solo quelli di turno');
+  assert.equal(s.settings.video, false);
+  ok(act(s, s.hostId, { type: 'settings', settings: { antiPeek: true, video: true } }));
+  assert.equal(s.settings.antiPeek, true);
+  assert.equal(s.settings.video, true);
+  assert.ok(viewFor(s, s.players[1].id).rtc.publishDay, 'in attesa si vedono tutti');
+});
+
+test('videochiamata: di notte vede solo chi agisce nello stesso turno', () => {
+  const s = makeGame(8, { settings: { video: true } });
+  assert.ok(act(s, s.hostId, { type: 'start' }).ok);
+  forceRoles(s, ['lupo', 'lupo', 'veggente', 'prostituta', 'medium', 'contadino', 'contadino', 'contadino']);
+  const wolves = s.players.filter((p) => p.role === 'lupo').map((p) => p.id);
+  const seer = byRole(s, 'veggente');
+  advanceTo(s, atStep('lupi'));
+  for (const p of s.players) {
+    const r = viewFor(s, p.id).rtc;
+    assert.equal(r.publishDay, false, 'di notte le tracce del giorno tacciono');
+    if (wolves.includes(p.id)) {
+      assert.ok(r.publishNight);
+      assert.deepEqual(r.nightPeers, wolves.filter((id) => id !== p.id));
+    } else {
+      assert.ok(!r.publishNight && r.nightPeers.length === 0, 'un non-lupo vede il branco');
+      assert.equal(r.showDay, false);
+    }
+  }
+  advanceTo(s, atStep('veggente'));
+  assert.deepEqual(viewFor(s, seer.id).rtc.nightPeers, [], 'chi agisce da solo non vede nessuno');
+  to(s, 'discussion');
+  for (const p of s.players) assert.equal(viewFor(s, p.id).rtc.publishDay, p.alive, 'di giorno parlano solo i vivi');
+});
+
+test('videochiamata: sessioni e nomi delle tracce non arrivano mai ai telefoni', () => {
+  const s = makeGame(6, { settings: { video: true } });
+  s.rtcs = {};
+  for (const p of s.players) s.rtcs[p.id] = { sid: `SEGRETO-SID-${p.id}`, names: { da: `SEGRETO-da-${p.id}`, na: `SEGRETO-na-${p.id}` }, ver: 1 };
+  assert.ok(act(s, s.hostId, { type: 'start' }).ok);
+  for (let i = 0; i < 300 && s.phase.type !== 'end'; i++) {
+    for (const p of [...s.players, { id: null }]) {
+      const v = viewFor(s, p.id);
+      const json = JSON.stringify(v);
+      assert.ok(!json.includes('SEGRETO'), 'dettagli della sessione nella vista');
+      assert.deepEqual(Object.keys(v.rtcPeers).sort(), s.players.map((x) => x.id).sort());
+      if (v.rtc && s.phase.type === 'night') {
+        const step = s.phase.stage === 'act' ? s.phase.steps[s.phase.idx] : null;
+        for (const id of v.rtc.nightPeers) assert.ok(step?.real && step.actors.includes(id) && step.actors.includes(p.id));
+      }
+    }
+    const d = nextDeadline(s);
+    if (d == null) break;
+    tick(s, d);
+  }
+});

@@ -12,6 +12,8 @@ export const DEFAULT_SETTINGS = {
   winRule: 'tutti',        // 'tutti' (regolamento) | 'parita'
   votePublic: true,        // voti palesi (lo Scrutatore può renderli segreti)
   voiceStyle: 'classico',  // stile del master: classico | blackhumor | irriverente | horror
+  antiPeek: false,         // notte anti-sbirciata: a ogni turno tutti toccano un nome (e i telefoni vibrano)
+  video: false,            // videochiamata integrata (per giocare a distanza)
   revealSec: 60,
   nightActSec: 60,
   discussionSec: 180,
@@ -280,6 +282,8 @@ function applySettings(s, inc) {
   if (['virtuale', 'umano'].includes(inc.master)) st.master = inc.master;
   if (['tutti', 'parita'].includes(inc.winRule)) st.winRule = inc.winRule;
   if (typeof inc.votePublic === 'boolean') st.votePublic = inc.votePublic;
+  if (typeof inc.antiPeek === 'boolean') st.antiPeek = inc.antiPeek;
+  if (typeof inc.video === 'boolean') st.video = inc.video;
   if (STYLE_KEYS.includes(inc.voiceStyle)) st.voiceStyle = inc.voiceStyle;
   if (inc.lupi === null || (Number.isInteger(inc.lupi) && inc.lupi >= 1 && inc.lupi <= 10)) st.lupi = inc.lupi;
   if (inc.specials === null || Array.isArray(inc.specials)) st.specials = inc.specials ? inc.specials.filter((k) => ROLES[k]).slice(0, 40) : null;
@@ -813,6 +817,30 @@ function retirePlayer(s, t) {
   }
 }
 
+// ---------- videochiamata: chi parla e chi vede chi ----------
+// Ogni giocatore pubblica tracce "di giorno" (le vedono tutti) e tracce "di notte" (con nomi segreti,
+// le vede solo chi agisce insieme a lui nello stesso turno: branco, massoni, amanti, duchi).
+// Il server autorizza le richieste di tracce notturne con questa stessa funzione.
+const RTC_DAY = new Set(['reveal', 'dawn', 'discussion', 'vote1', 'defense', 'vote2', 'execution']);
+export function rtcAccess(s, pid) {
+  const out = { publishDay: false, publishNight: false, nightPeers: [], showDay: true };
+  const p = P(s, pid);
+  const ph = s.phase;
+  if (!p || !s.settings.video) return out;
+  if (p.isMaster) { out.publishDay = true; return out; } // il master umano racconta anche di notte
+  if (ph.type === 'lobby' || ph.type === 'end') { out.publishDay = true; return out; }
+  if (RTC_DAY.has(ph.type)) { out.publishDay = !!p.alive; return out; }
+  if (ph.type === 'night') {
+    out.showDay = false;
+    const step = ph.stage === 'act' ? ph.steps[ph.idx] : null;
+    if (step?.real && p.alive && step.actors.length >= 2 && step.actors.includes(pid)) {
+      out.publishNight = true;
+      out.nightPeers = step.actors.filter((id) => id !== pid);
+    }
+  }
+  return out;
+}
+
 // ---------- classifica della serata ----------
 function recordStats(s, result) {
   if (result.winner === 'interrotta') return;
@@ -1007,6 +1035,11 @@ export function viewFor(s, pid) {
     paused: !!s.paused,
   };
   if (me) v.pin = me.pin;
+  if (s.settings.video) {
+    if (me) v.rtc = rtcAccess(s, pid);
+    // giocatori in videochiamata: solo un numero di versione, i dettagli della sessione restano al server
+    v.rtcPeers = Object.fromEntries(Object.entries(s.rtcs || {}).filter(([id]) => P(s, id)).map(([id, r]) => [id, r.ver]));
+  }
   const host = P(s, s.hostId);
   v.hostAway = !!(host && !host.connected);
   if (v.hostAway) v.hostOffSince = host.offSince ?? 0;

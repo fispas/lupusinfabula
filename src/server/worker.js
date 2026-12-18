@@ -3,10 +3,13 @@
 // esclusivamente la vista sanificata del singolo giocatore.
 
 import { DurableObject } from 'cloudflare:workers';
-import { createGame, join, act, tick, nextDeadline, viewFor, setConnected } from '../../public/engine/game.js';
+import { createGame, join, act, tick, nextDeadline, viewFor, setConnected, rtcAccess } from '../../public/engine/game.js';
 
 const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ'; // niente I e O
 const IDLE_TTL = 48 * 3600 * 1000;
+
+const RTC_API = 'https://rtc.live.cloudflare.com/v1/apps';
+const RTC_SLOTS = ['da', 'dv', 'na', 'nv']; // giorno audio/video, notte audio/video
 
 const json = (o, status = 200) => new Response(JSON.stringify(o), { status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
 
@@ -56,12 +59,15 @@ export class Room extends DurableObject {
   }
 
   async webSocketMessage(ws, raw) {
-    if (typeof raw !== 'string' || raw.length > 4000) return;
+    // le descrizioni SDP della videochiamata sono lunghe; gli altri messaggi restano piccoli
+    if (typeof raw !== 'string' || raw.length > 200000) return;
     let m;
     try { m = JSON.parse(raw); } catch { return; }
+    if (m.t !== 'rtc' && raw.length > 4000) return;
     const now = Date.now();
     if (m.t === 'ping') { ws.send(JSON.stringify({ t: 'pong', serverNow: now })); return; }
     const att = ws.deserializeAttachment() || {};
+    if (m.t === 'rtc') { await this.rtcOp(ws, att, m); return; }
     tick(this.s, now);
 
     if (m.t === 'hello' && m.tv) {
@@ -92,6 +98,88 @@ export class Room extends DurableObject {
 
     this.s.lastActivity = now;
     await this.commit();
+  }
+
+  // ---------- videochiamata (Cloudflare Realtime SFU) ----------
+  // Il token dell'app resta qui: i telefoni chiedono al server di pubblicare e ricevere tracce,
+  // e il server decide chi può vedere chi (le tracce notturne solo a chi agisce nello stesso turno).
+  async rtcOp(ws, att, m) {
+    const reply = (o) => { try { ws.send(JSON.stringify({ t: 'rtc', id: m.id, ...o })); } catch { /* */ } };
+    const appId = this.env.REALTIME_APP_ID;
+    const token = this.env.REALTIME_APP_TOKEN;
+    if (!appId || !token) return reply({ error: 'Videochiamata non configurata sul server' });
+    if (!this.s || this.s.closed || !att.pid) return reply({ error: 'Non sei in partita' });
+    if (!this.s.settings.video) return reply({ error: 'La videochiamata è spenta' });
+    const pid = att.pid;
+    const api = async (method, path, body) => {
+      const r = await fetch(`${RTC_API}/${appId}${path}`, {
+        method,
+        headers: { Authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+        body: body ? JSON.stringify(body) : undefined,
+      });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok || j.errorCode) throw new Error(j.errorDescription || j.errorCode || `HTTP ${r.status}`);
+      return j;
+    };
+    const rand = () => [...crypto.getRandomValues(new Uint8Array(9))].map((b) => b.toString(16).padStart(2, '0')).join('');
+    try {
+      switch (m.op) {
+        case 'publish': {
+          const tracks = (Array.isArray(m.tracks) ? m.tracks : []).filter((t) => RTC_SLOTS.includes(t.slot) && typeof t.mid === 'string');
+          if (!tracks.length || typeof m.sdp !== 'string') return reply({ error: 'Richiesta non valida' });
+          const ses = await api('POST', '/sessions/new');
+          const names = {};
+          for (const t of tracks) names[t.slot] = `${t.slot}-${rand()}`; // nomi casuali: non si indovinano
+          const r = await api('POST', `/sessions/${ses.sessionId}/tracks/new`, {
+            sessionDescription: { type: 'offer', sdp: m.sdp },
+            tracks: tracks.map((t) => ({ location: 'local', mid: t.mid, trackName: names[t.slot] })),
+          });
+          this.s.rtcs = this.s.rtcs || {};
+          const ver = (this.s.rtcs[pid]?.ver || 0) + 1;
+          this.s.rtcs[pid] = { sid: ses.sessionId, names, ver };
+          reply({ ok: true, answer: r.sessionDescription });
+          await this.commit(); // gli altri vedono il nuovo arrivato e chiedono le sue tracce
+          return;
+        }
+        case 'pull': {
+          const me = this.s.rtcs?.[pid];
+          const tg = this.s.rtcs?.[m.target];
+          if (!me || !tg || m.target === pid) return reply({ error: 'Sessione non trovata' });
+          const night = m.kind === 'night';
+          if (night && !rtcAccess(this.s, pid).nightPeers.includes(m.target)) return reply({ error: 'Non consentito' });
+          const slots = (night ? ['na', 'nv'] : ['da', 'dv']).filter((sl) => tg.names[sl]);
+          if (!slots.length) return reply({ ok: true, ver: tg.ver, tracks: [] });
+          const r = await api('POST', `/sessions/${me.sid}/tracks/new`, {
+            tracks: slots.map((sl) => ({ location: 'remote', sessionId: tg.sid, trackName: tg.names[sl] })),
+          });
+          const slotOf = Object.fromEntries(slots.map((sl) => [tg.names[sl], sl]));
+          return reply({
+            ok: true, ver: tg.ver,
+            renegotiate: !!r.requiresImmediateRenegotiation,
+            offer: r.sessionDescription || null,
+            // al telefono arrivano solo mid e tipo, mai i nomi delle tracce o le sessioni degli altri
+            tracks: (r.tracks || []).map((t) => ({ mid: t.mid, media: (slotOf[t.trackName] || '').endsWith('a') ? 'audio' : 'video', error: t.errorCode || null })),
+          });
+        }
+        case 'renegotiate': {
+          const me = this.s.rtcs?.[pid];
+          if (!me || typeof m.sdp !== 'string') return reply({ error: 'Sessione non trovata' });
+          await api('PUT', `/sessions/${me.sid}/renegotiate`, { sessionDescription: { type: 'answer', sdp: m.sdp } });
+          return reply({ ok: true });
+        }
+        case 'close': {
+          const me = this.s.rtcs?.[pid];
+          const mids = (Array.isArray(m.mids) ? m.mids : []).filter((x) => typeof x === 'string').slice(0, 40);
+          if (!me || !mids.length) return reply({ ok: true });
+          await api('PUT', `/sessions/${me.sid}/tracks/close`, { tracks: mids.map((mid) => ({ mid })), force: true });
+          return reply({ ok: true });
+        }
+        default:
+          return reply({ error: 'Operazione sconosciuta' });
+      }
+    } catch (e) {
+      return reply({ error: `Videochiamata: ${String(e?.message || e).slice(0, 160)}` });
+    }
   }
 
   async webSocketClose(ws) {
@@ -149,6 +237,7 @@ export class Room extends DurableObject {
     await this.ctx.storage.setAlarm(d ?? Date.now() + IDLE_TTL);
     const now = Date.now();
     const sockets = this.ctx.getWebSockets();
+    const rtcReady = !!(this.env.REALTIME_APP_ID && this.env.REALTIME_APP_TOKEN);
     const tvCount = sockets.filter((w) => (w.deserializeAttachment() || {}).tv).length;
     let tvView = null;
     for (const ws of sockets) {
@@ -161,6 +250,7 @@ export class Room extends DurableObject {
         } else {
           const v = viewFor(this.s, pid);
           v.tvCount = tvCount; // se c'è uno schermo condiviso, la voce esce da lì
+          v.rtcReady = rtcReady;
           ws.send(JSON.stringify({ t: 'state', serverNow: now, v }));
         }
       } catch { /* socket chiuso */ }

@@ -6,6 +6,9 @@ Nessuna registrazione: si crea una stanza, si condivide il link o il QR, ognuno 
 - **Master virtuale** con voce (del telefono o preregistrata), oppure **master umano** che vede tutto e fa avanzare le fasi.
 - Notte, alba, dibattito, doppia votazione (sospettati e rogo), eliminazioni e vittoria gestiti dal server.
 - Carte segrete in 3D: si girano col dito (lento o con uno swipe) e si richiudono da sole. Chi è morto resta all'oscuro.
+- **Videochiamata integrata** (opzionale) per giocare a distanza: vedi sotto.
+- **Notte anti-sbirciata** (opzionale): a ogni turno vibrano tutti i telefoni e tutti toccano un nome.
+  Di default invece tocca il telefono solo chi è di turno.
 - **Schermo condiviso**: una TV o un PC aperto su `/CODICE/tv` mostra fasi, timer, morti e votazioni (mai i ruoli) e fa da voce del master.
 - L'host può **mettere in pausa**, dare **un minuto in più**, **saltare le attese** di giorno e **far uscire** chi lascia il tavolo.
 - Chi cambia telefono rientra in partita con nome e **PIN** (lo trova sotto la propria carta).
@@ -25,6 +28,7 @@ public/            sito statico servito da Cloudflare
   audio.js         voce, ambienti ed effetti
   cards.js         carte e illustrazioni
   flipcard.js      carta 3D da girare col dito
+  rtc.js           videochiamata (Cloudflare Realtime SFU)
   carte/           carte (720x1080) e miniature in carte/mini
   voice/           (opzionale) mp3 generati con scripts/genera-voce.mjs
 src/server/worker.js   Worker + Durable Object (una stanza = un oggetto, WebSocket, timer con alarm)
@@ -84,13 +88,32 @@ Voce sintetizzata con ElevenLabs o Azure AI Speech (se generata).
    la voce esce da lì (basta toccare "attiva la voce" la prima volta).
 2. L'host sceglie modalità, tipo di master e tempi, poi avvia.
 3. Ognuno gira la propria carta col dito per guardarla. Sotto la carta c'è il PIN per rientrare da un altro telefono.
-4. Di notte il master chiama i personaggi uno alla volta. Il telefono di chi deve agire vibra.
+4. Di notte il master chiama i personaggi uno alla volta: chi è chiamato apre gli occhi e sceglie sul telefono.
+   Con la "notte anti-sbirciata" invece vibrano tutti i telefoni e tutti toccano un nome.
    Ogni turno dura al massimo il tempo impostato (60 s di default) e si chiude appena chi agisce conferma.
 5. All'alba si annunciano i morti. Poi dibattito, prima votazione (i due più votati vanno al rogo),
    difesa, seconda votazione (chi brucia). Le fasi avanzano quando tutti hanno votato o premuto "Pronto".
 6. L'host ha sempre a portata di mano Pausa, +1 min, Avanti (di giorno, col master virtuale) e, nel menu ⋯,
    l'uscita di un giocatore, la fine anticipata della partita e la chiusura della stanza.
    Se l'host resta scollegato per più di 30 secondi, chiunque può prendere il suo posto.
+
+## Videochiamata (per giocare a distanza)
+
+Opzione della stanza "Videochiamata": ognuno gioca da casa con webcam e microfono, dentro l'app.
+- Di giorno vi vedete e sentite tutti; chi muore guarda in silenzio.
+- Di notte camere e microfoni si spengono. Chi agisce insieme nello stesso turno (branco, massoni,
+  amanti, duchi) si vede e si sente solo tra sé, su tracce separate con nomi segreti.
+- Mentre parla il master i microfoni si abbassano, e la voce del master esce da ogni telefono.
+- Il server della stanza fa da intermediario con il SFU: i telefoni non conoscono mai sessioni e
+  tracce degli altri, e le tracce notturne si ricevono solo se il gioco lo consente in quel momento.
+
+Si appoggia a **Cloudflare Realtime SFU** (i primi 1.000 GB al mese sono gratuiti). Per attivarla:
+1. Pannello Cloudflare → **Realtime** → **Serverless SFU** → crea un'app e salva **App ID** e **App Secret**
+   (il secret si vede solo alla creazione).
+2. **Workers & Pages** → `lupusinfabula` → **Settings** → **Variables and Secrets** → aggiungi due **Secret**:
+   `REALTIME_APP_ID` e `REALTIME_APP_TOKEN` (quest'ultimo è l'App Secret).
+3. Nella stanza compare l'opzione "Videochiamata". Con tanti giocatori il video si alleggerisce da solo;
+   oltre 12-15 persone conviene una buona connessione.
 
 ## Carte
 

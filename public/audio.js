@@ -269,10 +269,21 @@ function playMp3(url) {
 
 const HAS_NAMES = new Set(['alba_morti', 'alba_morto', 'sospettati', 'gufo_rogo', 'rogo']);
 
+// mentre il master parla, la videochiamata abbassa i microfoni (così nessuno ci parla sopra)
+export const speech = { active: false, onChange: null };
+function setSpeaking(a) { if (speech.active !== a) { speech.active = a; try { speech.onChange?.(a); } catch { /* */ } } }
+
 export function say(cueObj, style = 'classico') {
   if (!prefs.voice) return;
-  const { key, vars, variant } = cueObj;
   queue = queue.then(async () => {
+    setSpeaking(true);
+    try { await speakCue(cueObj, style); } finally { setSpeaking(false); }
+  }).catch(() => {});
+}
+
+async function speakCue(cueObj, style) {
+  const { key, vars, variant } = cueObj;
+  {
     if (prefs.voiceMode !== 'browser' && !missingStyles.has(style)) {
       const k = HAS_NAMES.has(key) ? `${key}_g` : key;
       const n = Math.max(1, variantsFor(k, style));
@@ -284,7 +295,7 @@ export function say(cueObj, style = 'classico') {
       }
     }
     await speakBrowser(lineText(key, vars, variant, style));
-  }).catch(() => {});
+  }
 }
 
 export function stopVoice() {

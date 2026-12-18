@@ -2,6 +2,7 @@ import { ROLES, SPECIAL_ORDER, MIN_PLAYERS, MAX_PLAYERS } from './engine/roles.j
 import { STEP_LABEL, STYLES, STYLE_KEYS } from './engine/voice.js';
 import * as audio from './audio.js';
 import { cardFront, cardBack, roleThumb, roleTeam, preloadCards, cardImage, miniOf, PROVISIONAL, GHOST_IMAGE, NARRATOR_IMAGE, BACK_IMAGE, TEAM_COLORS } from './cards.js';
+import { createRtc } from './rtc.js';
 import { createFlipCard } from './flipcard.js';
 
 const $app = document.getElementById('app');
@@ -47,8 +48,35 @@ function fmt(ms) {
   const s = Math.max(0, Math.ceil(ms / 1000));
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 }
-// chi fa la voce: lo schermo condiviso se c'è, altrimenti il telefono dell'host (o chi lo sceglie)
-const isAudioMaster = () => (st.tv ? (audio.prefs.masterTv ?? true) : (audio.prefs.master ?? (st.v?.tvCount ? false : !!st.v?.isHost)));
+// chi fa la voce: lo schermo condiviso se c'è, altrimenti il telefono dell'host (o chi lo sceglie).
+// In videochiamata ognuno è a casa sua: la voce esce da tutti i telefoni.
+const isAudioMaster = () => (st.tv ? (audio.prefs.masterTv ?? true)
+  : (audio.prefs.master ?? (st.v?.settings?.video ? true : st.v?.tvCount ? false : !!st.v?.isHost)));
+
+// ---------- videochiamata ----------
+const rtcPending = new Map();
+let rtcSeq = 0;
+function rtcRequest(op, data = {}) {
+  return new Promise((resolve) => {
+    if (!st.ws || st.ws.readyState !== 1) return resolve({ error: 'Non connesso' });
+    const id = ++rtcSeq;
+    const timer = setTimeout(() => { rtcPending.delete(id); resolve({ error: 'Il server non risponde' }); }, 20000);
+    rtcPending.set(id, (m) => { clearTimeout(timer); rtcPending.delete(id); resolve(m); });
+    st.ws.send(JSON.stringify({ t: 'rtc', id, op, ...data }));
+  });
+}
+let rtc = null;
+function rtcUpdate(v) {
+  if (st.tv) return;
+  if (!rtc && v?.settings?.video && v.rtcReady) {
+    rtc = createRtc({
+      request: rtcRequest,
+      toast,
+      info: (pid) => { const p = P(pid); return p ? { name: p.name, initial: (p.name || '?').trim().charAt(0).toUpperCase(), color: AV[p.avatar % AV.length] } : null; },
+    });
+  }
+  rtc?.update(v);
+}
 
 // ---------- connessione ----------
 function connect() {
@@ -64,6 +92,7 @@ function connect() {
   ws.onmessage = (e) => {
     const m = JSON.parse(e.data);
     if (m.t === 'state') { st.offset = m.serverNow - Date.now(); st.pin = null; st.canRejoin = false; onState(m.v); }
+    else if (m.t === 'rtc') rtcPending.get(m.id)?.(m);
     else if (m.t === 'closed') roomClosed();
     else if (m.t === 'error') {
       if (m.fatal) {
@@ -108,11 +137,12 @@ function onState(v) {
   // vibrazione quando tocca a te di notte (hai gli occhi chiusi!)
   // di notte vibrano tutti i telefoni dei vivi a ogni turno: la vibrazione non tradisce chi agisce
   const stepKey = ph.type === 'night' && ph.stage === 'act' ? `${v.night}|${ph.stepIndex}` : null;
-  if (stepKey && stepKey !== st.lastVibStep && v.me?.alive && navigator.vibrate) navigator.vibrate([90, 60, 90]);
+  if (stepKey && stepKey !== st.lastVibStep && v.settings.antiPeek && v.me?.alive && navigator.vibrate) navigator.vibrate([90, 60, 90]);
   st.lastVibStep = stepKey;
   void prevAction;
   if (ph.type !== 'lobby') keepAwake();
   render();
+  rtcUpdate(v);
 }
 
 function roomClosed() {
@@ -120,6 +150,7 @@ function roomClosed() {
   if (st.ws) { st.ws.onclose = null; try { st.ws.close(); } catch { /* */ } }
   localStorage.removeItem(`lupus:token:${st.code}`);
   audio.stopVoice(); audio.setAmbience(null);
+  rtc?.stop();
   st.sheet = null; st.v = null;
   render();
 }
@@ -335,7 +366,7 @@ function settingsPanel(s) {
     <p class="muted" style="font-size:13px">Giulietta e Romeo, Duca e Duchessa entrano solo in coppia. I posti rimasti sono Contadini.</p></div>`;
   }
   const opt = (k, vals) => `<select data-a="setsel" data-k="${k}">${vals.map(([v, l]) => `<option value="${v}" ${s[k] === v ? 'selected' : ''}>${l}</option>`).join('')}</select>`;
-  const summary = [{ base: 'Base', estesa: 'Estesa', personalizzata: 'Su misura' }[s.mode], s.master === 'umano' ? 'master umano' : 'master virtuale', STYLES[s.voiceStyle]?.label, s.votePublic ? 'voti palesi' : 'voti segreti'].filter(Boolean).join(' · ');
+  const summary = [{ base: 'Base', estesa: 'Estesa', personalizzata: 'Su misura' }[s.mode], s.master === 'umano' ? 'master umano' : 'master virtuale', STYLES[s.voiceStyle]?.label, s.votePublic ? 'voti palesi' : 'voti segreti', s.antiPeek ? 'notte anti-sbirciata' : '', s.video ? 'videochiamata' : ''].filter(Boolean).join(' · ');
   if (!st.settingsOpen) {
     return `<button class="panel acc" data-a="settingsToggle"><h3>Imposta la partita</h3><span class="muted">${esc(summary)}</span><span class="acc-arrow">▾</span></button>`;
   }
@@ -348,6 +379,10 @@ function settingsPanel(s) {
       <button class="btn-ghost btn-small" style="margin-top:8px" data-a="testvoice">Ascolta un assaggio</button></div>
     <div class="toggle" style="display:block"><div class="muted" style="font-size:14px;margin-bottom:6px">I lupi vincono quando</div>${seg('winRule', s.winRule, [['tutti', 'Restano solo loro'], ['parita', 'Pareggiano i numeri']])}</div>
     <div class="toggle" style="display:block"><div class="muted" style="font-size:14px;margin-bottom:6px">Voti</div>${seg('votePublic', s.votePublic, [['true', 'Palesi'], ['false', 'Segreti']])}</div>
+    <div class="toggle" style="display:block"><div class="muted" style="font-size:14px;margin-bottom:6px">Di notte toccano il telefono</div>${seg('antiPeek', s.antiPeek, [['false', 'Solo chi è di turno'], ['true', 'Tutti (anti-sbirciata)']])}
+      <p class="muted" style="font-size:13px;margin:6px 0 0">${s.antiPeek ? 'A ogni turno vibrano tutti i telefoni e tutti toccano un nome: dal rumore non si capisce chi agisce.' : 'Chi è di turno apre gli occhi quando il master lo chiama; gli altri lasciano il telefono giù.'}</p></div>
+    <div class="toggle" style="display:block"><div class="muted" style="font-size:14px;margin-bottom:6px">Videochiamata (per giocare a distanza)</div>${st.v.rtcReady ? seg('video', s.video, [['false', 'No'], ['true', 'Webcam e microfono']]) : '<p class="muted" style="font-size:13px;margin:0">Da attivare sul server: serve l\'app Realtime di Cloudflare (vedi README).</p>'}
+      ${s.video && st.v.rtcReady ? '<p class="muted" style="font-size:13px;margin:6px 0 0">Di giorno vi vedete e sentite tutti; di notte telecamere e microfoni si spengono, tranne tra compagni di turno (il branco, i massoni…). Chi muore guarda in silenzio. La voce del master esce da ogni telefono.</p>' : ''}</div>
     <div class="toggle"><span>Dibattito</span><div style="width:140px">${opt('discussionSec', [[60, '1 min'], [120, '2 min'], [180, '3 min'], [300, '5 min'], [600, '10 min']])}</div></div>
     <div class="toggle"><span>Turno notturno</span><div style="width:140px">${opt('nightActSec', [[30, '30 s'], [45, '45 s'], [60, '60 s'], [90, '90 s']])}</div></div>
     <div class="toggle"><span>Votazione</span><div style="width:140px">${opt('voteSec', [[45, '45 s'], [60, '60 s'], [90, '90 s'], [120, '2 min']])}</div></div>
@@ -445,14 +480,14 @@ function nightView() {
   const label = ph.step ? `Si sveglia: ${esc(ph.step.label)}` : 'Il villaggio si addormenta';
   if (ph.action) return `<p class="center muted">${label}</p>` + actionView(ph.action);
   // anti-sbirciata: durante ogni turno anche chi non agisce tocca un nome, con una schermata identica
-  if (ph.stage === 'act' && v.me?.alive) return `<p class="center muted">${label}</p>` + decoyView();
+  if (ph.stage === 'act' && v.me?.alive && v.settings.antiPeek) return `<p class="center muted">${label}</p>` + decoyView();
   const dead = v.me && !v.me.alive;
   // la risposta di stanotte (Veggente, Medium, Copiatore, Lupo bastonato) resta visibile
   const ans = !dead ? lastNoteTonight() : null;
   return `<div class="big-center">${dead ? ghostCard() : moonSvg()}
     ${ans ? `<div class="answer" style="margin-bottom:14px">${esc(ans)}</div>` : ''}
     <h2>${dead ? 'Sei uno spirito' : 'Occhi chiusi'}</h2>
-    <p class="muted">${dead ? 'Resta in silenzio e non rivelare nulla.' : ans ? 'Memorizzala, poi chiudi gli occhi. La trovi anche nel Diario.' : 'Il telefono vibrerà quando sarà il tuo momento.'}</p>
+    <p class="muted">${dead ? 'Resta in silenzio e non rivelare nulla.' : ans ? 'Memorizzala, poi chiudi gli occhi. La trovi anche nel Diario.' : v.settings.antiPeek ? 'Il telefono vibrerà quando sarà il tuo momento.' : 'Quando il master chiama il tuo personaggio, apri gli occhi: qui comparirà cosa fare.'}</p>
     <p class="muted" style="margin-top:20px">${label}</p></div>`;
 }
 
@@ -905,7 +940,7 @@ const handlers = {
     st.name = nm; localStorage.setItem('lupus:name', nm);
     st.fatal = null; st.needName = false; render(); connect();
   },
-  home() { history.pushState({}, '', '/'); st.code = null; st.tv = false; st.fatal = null; st.needName = false; st.canRejoin = false; st.closedRoom = false; st.v = null; render(); },
+  home() { rtc?.stop(); history.pushState({}, '', '/'); st.code = null; st.tv = false; st.fatal = null; st.needName = false; st.canRejoin = false; st.closedRoom = false; st.v = null; render(); },
   share(d) {
     const link = d.link;
     if (navigator.share) navigator.share({ title: 'Lupus in Fabula', text: 'Vieni a giocare a Lupus!', url: link }).catch(() => {});
