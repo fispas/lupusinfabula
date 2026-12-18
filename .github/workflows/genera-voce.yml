@@ -17,7 +17,7 @@ on:
         description: Voice ID ElevenLabs per questo stile
         type: string
         required: false
-        default: oylComjHJMHCmqidJk2u
+        default: 3nqRffe2pf0UgoBwlK5H
       provider:
         description: Servizio di sintesi vocale
         type: choice
@@ -25,6 +25,10 @@ on:
         default: elevenlabs
       rigenera:
         description: Rigenera anche le frasi già presenti
+        type: boolean
+        default: false
+      forza:
+        description: Genera anche se non riesco a verificare i crediti ElevenLabs
         type: boolean
         default: false
 
@@ -48,6 +52,7 @@ jobs:
           AZURE_KEY: ${{ secrets.AZURE_KEY }}
           AZURE_REGION: ${{ secrets.AZURE_REGION }}
           AZURE_VOICE: ${{ secrets.AZURE_VOICE }}
+          FORZA: ${{ inputs.forza }}
         run: node scripts/genera-voce.mjs ${{ inputs.rigenera && '--force' || '' }} < /dev/null
       - name: Pubblica gli mp3
         run: |
