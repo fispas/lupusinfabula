@@ -6,8 +6,8 @@ import { ROLES } from './engine/roles.js';
 // Per sostituire una carta basta rimpiazzare i due file con lo stesso nome.
 const FILE_NAME = { copiatore: 'mitomane' };
 export const CARD_FILES = Object.fromEntries(Object.keys(ROLES).map((k) => [k, FILE_NAME[k] || k]));
-// carte disegnate in attesa dell'illustrazione definitiva
-export const PROVISIONAL = new Set(['contadino', 'veggente', 'avvocato', 'demone', 'zombie', 'censuratore', 'cieco', 'duca', 'duchessa', 'carceriere', 'giulietta', 'romeo', 'scrutatore']);
+// carte disegnate in attesa dell'illustrazione definitiva (in galleria hanno l'etichetta "provvisoria")
+export const PROVISIONAL = new Set([]);
 export const BACK_IMAGE = '/carte/retro.webp';
 export const GHOST_IMAGE = '/carte/fantasma.webp';
 export const NARRATOR_IMAGE = '/carte/narratore.webp';

@@ -98,9 +98,8 @@ Ogni ruolo ha la sua carta in `public/carte/<ruolo>.webp` (720×1080, angoli tra
 in `public/carte/mini/<ruolo>.webp` (240×360). Il Mitomane usa `mitomane.webp`. Per sostituire una carta
 basta rimpiazzare i due file con lo stesso nome.
 
-Carte **provvisorie** (disegnate nello stesso stile, in attesa dell'illustrazione definitiva):
-Contadino, Veggente, Avvocato, Demone, Zombie, Censuratore, Cieco, Duca, Duchessa, Carceriere,
-Giulietta, Romeo, Scrutatore. Quando arrivano quelle vere, togliere il ruolo da `PROVISIONAL` in `public/cards.js`.
+Tutti i 30 ruoli hanno la loro illustrazione definitiva. Se in futuro si aggiunge un ruolo con una carta
+provvisoria, va inserito in `PROVISIONAL` in `public/cards.js`: in galleria comparirà l'etichetta "illustrazione provvisoria".
 
 ## Regole implementate
 
