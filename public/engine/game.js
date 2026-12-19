@@ -837,24 +837,40 @@ function retirePlayer(s, t) {
 }
 
 // ---------- videochiamata: chi parla e chi vede chi ----------
-// Ogni giocatore pubblica tracce "di giorno" (le vedono tutti) e tracce "di notte" (con nomi segreti,
-// le vede solo chi agisce insieme a lui nello stesso turno: branco, massoni, amanti, duchi).
+// Di giorno i vivi pubblicano le tracce "del giorno" (le vedono tutti). Di notte le webcam si accendono
+// solo per i lupi, durante il loro turno: le tracce "di notte" (nomi segreti) le ricevono gli altri lupi
+// e, se c'è, il master in persona, che di notte parla con la telecamera spenta.
 // Il server autorizza le richieste di tracce notturne con questa stessa funzione.
 const RTC_DAY = new Set(['reveal', 'dawn', 'discussion', 'vote1', 'defense', 'vote2', 'execution']);
 export function rtcAccess(s, pid) {
-  const out = { publishDay: false, publishNight: false, nightPeers: [], showDay: true };
+  const out = { publishDay: false, dayVideo: true, publishNight: false, watchNight: false, nightPeers: [], showDay: true };
   const p = P(s, pid);
   const ph = s.phase;
   if (!p || !s.settings.video) return out;
-  if (p.isMaster) { out.publishDay = true; return out; } // il master umano racconta anche di notte
+  const wolvesTurn = () => {
+    if (ph.type !== 'night' || ph.stage !== 'act') return null;
+    const step = ph.steps[ph.idx];
+    return step?.real && step.key === 'lupi' ? step : null;
+  };
+  if (p.isMaster) {
+    out.publishDay = true; // il master in persona racconta anche di notte…
+    if (ph.type === 'night') {
+      out.dayVideo = false; // …ma solo con la voce: di notte le webcam accese sono quelle dei lupi
+      out.showDay = false;
+      const step = wolvesTurn();
+      if (step) { out.watchNight = true; out.nightPeers = step.actors.filter((id) => P(s, id)?.alive); }
+    }
+    return out;
+  }
   if (ph.type === 'lobby' || ph.type === 'end') { out.publishDay = true; return out; }
   if (RTC_DAY.has(ph.type)) { out.publishDay = !!p.alive; return out; }
   if (ph.type === 'night') {
     out.showDay = false;
-    const step = ph.stage === 'act' ? ph.steps[ph.idx] : null;
-    if (step?.real && p.alive && step.actors.length >= 2 && step.actors.includes(pid)) {
-      out.publishNight = true;
-      out.nightPeers = step.actors.filter((id) => id !== pid);
+    const step = wolvesTurn();
+    if (step && p.alive && step.actors.includes(pid)) {
+      const others = step.actors.filter((id) => id !== pid);
+      const watched = s.players.some((x) => x.isMaster);
+      if (others.length || watched) { out.publishNight = true; out.nightPeers = others; }
     }
   }
   return out;

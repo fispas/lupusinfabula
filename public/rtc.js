@@ -1,7 +1,7 @@
 // Videochiamata integrata nel gioco (Cloudflare Realtime SFU).
 // Ogni telefono apre UNA connessione WebRTC verso il SFU e pubblica quattro tracce:
 //   da/dv = audio/video "di giorno" (le ricevono tutti),
-//   na/nv = audio/video "di notte" (nomi segreti: le riceve solo chi agisce nello stesso turno).
+//   na/nv = audio/video "di notte" (nomi segreti: le ricevono solo gli altri lupi, e il master in persona, durante il turno dei lupi).
 // Il server della stanza fa da intermediario: conosce sessioni e nomi delle tracce, autorizza
 // le richieste e non li rivela mai ai telefoni. Il gioco decide quando microfono e camera
 // trasmettono (v.rtc.publishDay / publishNight): di notte le tracce del giorno tacciono.
@@ -489,7 +489,7 @@ export function createRtc({ request, toast, info, title }) {
     const a = st.v?.rtc || {};
     const set = (t, on) => { if (t) t.enabled = !!on; };
     set(st.tracks.da, st.mic && a.publishDay && !speech.active);
-    set(st.tracks.dv, st.cam && a.publishDay);
+    set(st.tracks.dv, st.cam && a.publishDay && a.dayVideo !== false);
     set(st.tracks.na, st.mic && a.publishNight);
     set(st.tracks.nv, st.cam && a.publishNight);
   }
@@ -544,7 +544,8 @@ export function createRtc({ request, toast, info, title }) {
     const v = st.v;
     const enabled = !!(v?.settings?.video && v.rtcReady && v.you && v.phase?.type !== 'closed');
     const a = v?.rtc || {};
-    const nightGroup = a.publishNight && (a.nightPeers || []).length > 0;
+    // di notte si vede solo il branco: i lupi tra loro (e il lupo solo, se il master lo guarda), il master li guarda
+    const nightGroup = !!(a.publishNight || (a.watchNight && (a.nightPeers || []).length));
     const visible = enabled && (a.showDay !== false || nightGroup);
     const live = st.phase === 'live';
     const mode = live ? st.mode : 'strip';
@@ -589,10 +590,13 @@ export function createRtc({ request, toast, info, title }) {
     const open = type === 'lobby' || type === 'end';
     const shown = new Set();
     if (nightGroup) {
-      // di notte si vedono solo i compagni di turno, con le tracce segrete
-      shown.add(v.you);
+      // di notte si vede solo il branco, con le tracce segrete
+      if (a.publishNight) shown.add(v.you);
       for (const pid of a.nightPeers) shown.add(pid);
-      $note.textContent = `Vi vedete e vi sentite solo tra voi${v.phase.step?.label ? ` (${v.phase.step.label})` : ''}`;
+      const watched = v.players.some((p) => p.isMaster);
+      $note.textContent = a.watchNight ? 'Guardi i lupi: loro non vedono te'
+        : a.nightPeers.length ? `Solo il branco vi vede e vi sente${watched ? ' (e il master vi guarda)' : ''}`
+          : 'Il master ti guarda: scegli la vittima';
     } else {
       for (const p of v.players) if (open || p.alive || p.isMaster) shown.add(p.id);
       const me = v.players.find((p) => p.id === v.you);
@@ -620,7 +624,7 @@ export function createRtc({ request, toast, info, title }) {
       t2.nvideo.hidden = !nightGroup;
       const isMe = pid === v.you;
       const track = vid.srcObject?.getVideoTracks?.()[0];
-      const camOn = isMe ? st.cam && (nightGroup ? a.publishNight : a.publishDay) && !!st.tracks.dv : !!track && !track.muted && vid.readyState >= 2;
+      const camOn = isMe ? st.cam && (nightGroup ? a.publishNight : a.publishDay && a.dayVideo !== false) && !!st.tracks.dv : !!track && !track.muted && vid.readyState >= 2;
       t2.el.classList.toggle('novideo', !camOn);
       if (isMe) t2.el.querySelector('.rtc-off').hidden = st.mic && (nightGroup ? a.publishNight : a.publishDay);
     }

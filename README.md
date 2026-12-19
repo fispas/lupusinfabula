@@ -123,8 +123,9 @@ Voce sintetizzata con ElevenLabs o Azure AI Speech (se generata).
 
 Opzione della stanza "Videochiamata": ognuno gioca da casa con webcam e microfono, dentro l'app.
 - Di giorno vi vedete e sentite tutti; chi muore guarda in silenzio.
-- Di notte camere e microfoni si spengono. Chi agisce insieme nello stesso turno (branco, massoni,
-  amanti, duchi) si vede e si sente solo tra sé, su tracce separate con nomi segreti.
+- Di notte camere e microfoni si spengono. Le webcam si accendono solo per i lupi, durante il loro turno:
+  si vedono e si sentono solo tra loro, su tracce separate con nomi segreti. Il master in persona di notte
+  parla senza telecamera e guarda i lupi mentre scelgono (loro non vedono lui).
 - Mentre parla il master i microfoni si abbassano, e la voce del master esce da ogni telefono.
 - Il server della stanza fa da intermediario con il SFU: i telefoni non conoscono mai sessioni e
   tracce degli altri, e le tracce notturne si ricevono solo se il gioco lo consente in quel momento.

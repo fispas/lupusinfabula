@@ -236,7 +236,7 @@ test('videochiamata: sessioni e nomi delle tracce non arrivano mai ai telefoni',
       assert.deepEqual(Object.keys(v.rtcPeers).sort(), s.players.map((x) => x.id).sort());
       if (v.rtc && s.phase.type === 'night') {
         const step = s.phase.stage === 'act' ? s.phase.steps[s.phase.idx] : null;
-        for (const id of v.rtc.nightPeers) assert.ok(step?.real && step.actors.includes(id) && step.actors.includes(p.id));
+        for (const id of v.rtc.nightPeers) assert.ok(step?.real && step.key === 'lupi' && step.actors.includes(id) && step.actors.includes(p.id));
       }
     }
     const d = nextDeadline(s);
@@ -367,4 +367,57 @@ test('master in persona: partite intere senza blocchi e senza fughe di informazi
       assert.ok(++it < 5000, 'partita infinita');
     }
   }
+});
+
+test('videochiamata: di notte le webcam si accendono solo per i lupi, durante il loro turno', () => {
+  const s = makeGame(10, { settings: { video: true } });
+  ok(act(s, s.hostId, { type: 'start' }));
+  forceRoles(s, ['lupo', 'lupo', 'massone', 'massone', 'giulietta', 'romeo', 'duca', 'duchessa', 'veggente', 'contadino']);
+  const wolves = s.players.filter((p) => p.role === 'lupo').map((p) => p.id);
+  // la prima notte i massoni, gli amanti e i duchi si svegliano insieme, ma senza webcam
+  for (const key of ['duchi', 'massoni', 'amanti']) {
+    assert.ok(advanceTo(s, atStep(key)), `passo ${key}`);
+    for (const p of s.players) {
+      const r = viewFor(s, p.id).rtc;
+      assert.ok(!r.publishNight && r.nightPeers.length === 0 && !r.publishDay, `${key}: webcam accesa per ${p.role}`);
+    }
+  }
+  advanceTo(s, atStep('lupi'));
+  for (const p of s.players) {
+    const r = viewFor(s, p.id).rtc;
+    if (wolves.includes(p.id)) assert.deepEqual([r.publishNight, r.nightPeers], [true, wolves.filter((id) => id !== p.id)]);
+    else assert.ok(!r.publishNight && !r.nightPeers.length && !r.publishDay);
+  }
+  advanceTo(s, (x) => x.phase.type === 'night' && x.phase.stage === 'gap');
+  for (const p of s.players) assert.ok(!viewFor(s, p.id).rtc.publishNight, 'chiusi gli occhi, webcam spente');
+});
+
+test('videochiamata col master in persona: di notte solo voce, guarda i lupi (anche un lupo solo)', () => {
+  const s = makeGame(7, { settings: { video: true, master: 'umano' } });
+  ok(act(s, s.hostId, { type: 'start' }));
+  const M = s.hostId;
+  forceRoles(s, ['lupo', 'veggente', 'prostituta', 'medium', 'contadino', 'contadino']);
+  const wolf = byRole(s, 'lupo').id;
+  assert.deepEqual(viewFor(s, M).rtc.dayVideo, true);
+  ok(act(s, M, { type: 'avanti' }));
+  let r = viewFor(s, M).rtc;
+  assert.ok(r.publishDay && r.dayVideo === false && !r.showDay, 'di notte il master parla senza telecamera');
+  let guard = 0;
+  while (!(s.phase.stage === 'act' && s.phase.steps[s.phase.idx].key === 'lupi') && guard++ < 20) ok(act(s, M, { type: 'avanti' }));
+  r = viewFor(s, M).rtc;
+  assert.ok(r.watchNight && !r.publishNight);
+  assert.deepEqual(r.nightPeers, [wolf]);
+  const w = viewFor(s, wolf).rtc;
+  assert.ok(w.publishNight && w.nightPeers.length === 0, 'il lupo solo accende la webcam per il master');
+  for (const p of s.players.filter((x) => x.id !== wolf && x.id !== M)) assert.ok(!viewFor(s, p.id).rtc.publishNight);
+  ok(act(s, M, { type: 'avanti' }));
+  ok(act(s, M, { type: 'avanti' }));
+  r = viewFor(s, M).rtc;
+  assert.ok(!r.watchNight && r.nightPeers.length === 0, 'negli altri turni il master non guarda nessuno');
+  // senza master, un lupo solo non ha nessuno da vedere: webcam spenta
+  const s2 = makeGame(6, { settings: { video: true } });
+  ok(act(s2, s2.hostId, { type: 'start' }));
+  forceRoles(s2, ['lupo', 'veggente', 'prostituta', 'medium', 'contadino', 'contadino']);
+  advanceTo(s2, atStep('lupi'));
+  assert.ok(!viewFor(s2, byRole(s2, 'lupo').id).rtc.publishNight);
 });
