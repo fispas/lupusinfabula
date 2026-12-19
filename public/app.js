@@ -72,6 +72,7 @@ function rtcUpdate(v) {
     rtc = createRtc({
       request: rtcRequest,
       toast,
+      title: phaseTitle,
       info: (pid) => { const p = P(pid); return p ? { name: p.name, initial: (p.name || '?').trim().charAt(0).toUpperCase(), color: AV[p.avatar % AV.length] } : null; },
     });
   }

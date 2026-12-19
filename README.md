@@ -107,6 +107,15 @@ Opzione della stanza "Videochiamata": ognuno gioca da casa con webcam e microfon
 - Il server della stanza fa da intermediario con il SFU: i telefoni non conoscono mai sessioni e
   tracce degli altri, e le tracce notturne si ricevono solo se il gioco lo consente in quel momento.
 
+Ognuno sistema le webcam come preferisce, e il telefono se lo ricorda:
+- **Barra** (predefinita): medaglioni in fondo, sopra i pulsanti. Toccando una webcam si apre la finestra
+  con quella persona in primo piano; ⤢ apre la finestra.
+- **Finestra mobile**: si sposta trascinando la testata e si ridimensiona dall'angolo in basso a destra.
+  Resta sotto i fogli del gioco (Partita, Carta, Diario), quindi "Chiudi la stanza" è sempre raggiungibile.
+- **Tutto schermo** (⛶): webcam grandi con fase e timer in alto; "Torna al gioco" riporta alla barra.
+- Nella finestra e a tutto schermo: tocca una webcam per metterla in primo piano (ritocca per toglierla),
+  tienila premuta e trascinala per cambiarle posto, − e + cambiano le colonne, 👤 mostra o nasconde la tua.
+
 Si appoggia a **Cloudflare Realtime SFU** (i primi 1.000 GB al mese sono gratuiti). Per attivarla:
 1. Pannello Cloudflare → **Realtime** → **Serverless SFU** → crea un'app e salva **App ID** e **App Secret**
    (il secret si vede solo alla creazione).
