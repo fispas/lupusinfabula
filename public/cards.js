@@ -2,8 +2,9 @@
 
 import { ROLES } from './engine/roles.js';
 
-// Ogni ruolo ha la sua carta in /carte/<file>.webp (720x1080) e la miniatura in /carte/mini/<file>.webp.
-// Per sostituire una carta basta rimpiazzare i due file con lo stesso nome.
+// Ogni ruolo ha la sua carta in tre misure con lo stesso nome: /carte/mini/<file>.webp (240x360),
+// /carte/<file>.webp (720x1080) e /carte/hd/<file>.webp (~1500x2250, dagli originali).
+// Il browser sceglie da solo la misura giusta per lo schermo (srcset).
 const FILE_NAME = { copiatore: 'mitomane' };
 export const CARD_FILES = Object.fromEntries(Object.keys(ROLES).map((k) => [k, FILE_NAME[k] || k]));
 // carte disegnate in attesa dell'illustrazione definitiva (in galleria hanno l'etichetta "provvisoria")
@@ -14,6 +15,9 @@ export const NARRATOR_IMAGE = '/carte/narratore.webp';
 export const cardImage = (role) => (CARD_FILES[role] ? `/carte/${CARD_FILES[role]}.webp` : null);
 export const cardMini = (role) => (CARD_FILES[role] ? `/carte/mini/${CARD_FILES[role]}.webp` : null);
 export const miniOf = (src) => src.replace('/carte/', '/carte/mini/');
+export const hdOf = (src) => src.replace('/carte/', '/carte/hd/');
+export const cardSrcset = (src) => (src ? `${miniOf(src)} 240w, ${src} 720w, ${hdOf(src)} 1500w` : '');
+const CARD_SIZES = '(min-width: 700px) 340px, min(78vw, 320px)';
 
 export const TEAM_COLORS = {
   villaggio: { ink: '#3F5A2E', accent: '#7E9A5E', label: 'Villaggio' },
@@ -74,7 +78,7 @@ export function roleThumb(role, size = 46) {
 // fronte della carta: immagine fornita, oppure carta disegnata nello stesso stile
 export function cardFront(role) {
   const img = cardImage(role);
-  if (img) return `<img class="fc-img" src="${img}" alt="${ROLES[role].name}" draggable="false" decoding="async">`;
+  if (img) return `<img class="fc-img" src="${img}" srcset="${cardSrcset(img)}" sizes="${CARD_SIZES}" alt="${ROLES[role].name}" draggable="false" decoding="async">`;
   const r = ROLES[role];
   const c = TEAM_COLORS[roleTeam(role)];
   return `<div class="vcard" style="--team:${c.ink}">
@@ -88,9 +92,12 @@ export function cardFront(role) {
 }
 
 export function cardBack() {
-  return `<img class="fc-img" src="${BACK_IMAGE}" alt="Retro della carta" draggable="false">`;
+  return `<img class="fc-img" src="${BACK_IMAGE}" srcset="${cardSrcset(BACK_IMAGE)}" sizes="${CARD_SIZES}" alt="Retro della carta" draggable="false">`;
 }
 
+// precarica nella stessa misura che userà la carta (stesso srcset e sizes)
 export function preloadCards(roles = []) {
-  for (const src of [BACK_IMAGE, GHOST_IMAGE, ...roles.map(cardImage).filter(Boolean)]) { const i = new Image(); i.src = src; }
+  for (const src of [BACK_IMAGE, GHOST_IMAGE, ...roles.map(cardImage).filter(Boolean)]) {
+    const i = new Image(); i.sizes = CARD_SIZES; i.srcset = cardSrcset(src); i.src = src;
+  }
 }

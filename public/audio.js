@@ -1,7 +1,7 @@
-// Audio del master: voce (browser o mp3 preregistrati) + ambienti e effetti generati con Web Audio.
-// Nessun file audio obbligatorio: tutto è sintetizzato. Gli mp3 in /voice/ sono opzionali.
+// Audio del master: voce registrata (mp3 in /voice/<stile>/, suonati con Web Audio) + ambienti
+// ed effetti sintetizzati. La voce del telefono resta solo come ultima risorsa (file irraggiungibili).
 
-import { lineText, variantsFor } from './engine/voice.js';
+import { lineText, variantsFor, allRecordableLines } from './engine/voice.js';
 
 const LS = (k, d) => { try { const v = localStorage.getItem('lupus:' + k); return v == null ? d : JSON.parse(v); } catch { return d; } };
 const SS = (k, v) => { try { localStorage.setItem('lupus:' + k, JSON.stringify(v)); } catch { /* */ } };
@@ -12,46 +12,64 @@ export const prefs = {
   voice: LS('voice', true),
   ambient: LS('ambient', true),
   fx: LS('fx', true),
-  voiceMode: LS('voiceMode', null), // 'browser' | 'mp3' | null = automatico (mp3 se presenti)
-  volume: LS('volume', 0.8),
+  volume: LS('volume', 0.85),
 };
-// 'mp3' = voce registrata se disponibile per lo stile scelto, altrimenti voce del telefono
-const missingStyles = new Set();
-export async function detectVoiceMode() {
-  if (!prefs.voiceMode) prefs.voiceMode = 'mp3';
-  return prefs.voiceMode;
-}
 
 export function setPref(k, v) { prefs[k] = v; SS({ master: 'audioMaster', masterTv: 'audioMasterTv' }[k] || k, v); applyMix(); }
 
-let ctx = null, master = null, ambBus = null, fxBus = null;
+let ctx = null, master = null, ambBus = null, fxBus = null, voiceBus = null;
 let current = null; // { kind, nodes, gain }
 let unlocked = false;
+let silentLoop = null;
+const listeners = new Set();
+export const onAudioState = (fn) => { listeners.add(fn); return () => listeners.delete(fn); };
+const notify = () => listeners.forEach((fn) => { try { fn(); } catch { /* */ } });
 
-export function unlock() {
+// WAV muto di mezzo secondo: tenuto in loop su iOS fa suonare Web Audio anche col tasto silenzioso
+function silentWav() {
+  const n = 4000, b = new Uint8Array(44 + n), d = new DataView(b.buffer);
+  const w = (o, str) => [...str].forEach((c, i) => d.setUint8(o + i, c.charCodeAt(0)));
+  w(0, 'RIFF'); d.setUint32(4, 36 + n, true); w(8, 'WAVE'); w(12, 'fmt '); d.setUint32(16, 16, true);
+  d.setUint16(20, 1, true); d.setUint16(22, 1, true); d.setUint32(24, 8000, true); d.setUint32(28, 8000, true);
+  d.setUint16(32, 1, true); d.setUint16(34, 8, true); w(36, 'data'); d.setUint32(40, n, true); b.fill(128, 44);
+  return URL.createObjectURL(new Blob([b], { type: 'audio/wav' }));
+}
+
+// va chiamata dentro un tocco: crea e sblocca il contesto audio (iOS e Chrome lo richiedono)
+export function unlock({ session = false } = {}) {
+  // sessione "playback": la voce si sente anche col tasto silenzioso dell'iPhone (solo per chi fa la voce)
+  if (session) { try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch { /* */ } }
   if (!ctx) {
     const AC = window.AudioContext || window.webkitAudioContext;
     if (!AC) return false;
-    ctx = new AC();
+    ctx = new AC({ latencyHint: 'playback' });
     master = ctx.createGain(); master.connect(ctx.destination);
     ambBus = ctx.createGain(); ambBus.connect(master);
     fxBus = ctx.createGain(); fxBus.connect(master);
+    voiceBus = ctx.createGain(); voiceBus.connect(master);
+    ctx.onstatechange = notify;
     applyMix();
   }
-  if (ctx.state === 'suspended') ctx.resume();
-  // sblocca la sintesi vocale su iOS con un enunciato vuoto
-  try { const u = new SpeechSynthesisUtterance(' '); u.volume = 0; speechSynthesis.speak(u); } catch { /* */ }
+  if (ctx.state !== 'running') ctx.resume().then(notify, () => {});
+  // un buffer muto suonato dentro il tocco completa lo sblocco sui vecchi Safari
+  try { const b = ctx.createBuffer(1, 1, 22050); const src = ctx.createBufferSource(); src.buffer = b; src.connect(ctx.destination); src.start(0); } catch { /* */ }
+  if (session && !silentLoop && !navigator.audioSession && /iP(hone|ad|od)|Macintosh/.test(navigator.userAgent) && 'ontouchend' in document) {
+    try { silentLoop = new Audio(silentWav()); silentLoop.loop = true; silentLoop.volume = 0.01; silentLoop.play().catch(() => {}); } catch { /* */ }
+  }
   unlocked = true;
+  notify();
   return true;
 }
-export const isUnlocked = () => unlocked && ctx && ctx.state === 'running';
+export const isUnlocked = () => unlocked && !!ctx && ctx.state === 'running';
 
+let ducked = false;
 function applyMix() {
   if (!ctx) return;
   const t = ctx.currentTime;
   master.gain.setTargetAtTime(prefs.volume, t, 0.1);
-  ambBus.gain.setTargetAtTime(prefs.ambient ? 0.55 : 0, t, 0.3);
+  ambBus.gain.setTargetAtTime(prefs.ambient ? (ducked ? 0.16 : 0.55) : 0, t, 0.25);
   fxBus.gain.setTargetAtTime(prefs.fx ? 0.9 : 0, t, 0.05);
+  voiceBus.gain.setTargetAtTime(1, t, 0.05);
 }
 
 // ---------- mattoni ----------
@@ -225,84 +243,161 @@ export function fx(name) {
 }
 
 // ---------- voce ----------
-let queue = Promise.resolve();
-let chosenVoice = null;
-
-function pickVoice() {
-  if (chosenVoice) return chosenVoice;
-  const vs = (speechSynthesis.getVoices() || []).filter((v) => /^it/i.test(v.lang));
-  if (!vs.length) return null;
-  // preferenza: voci maschili/naturali italiane note
-  const pref = [/diego/i, /cosimo/i, /luca/i, /giorgio/i, /neural|natural|online/i, /google/i, /male|uomo/i];
-  for (const re of pref) { const v = vs.find((x) => re.test(x.name)); if (v) return (chosenVoice = v); }
-  return (chosenVoice = vs[0]);
+// Stili registrati: li elenca voice/voci.json (lo aggiorna lo script che genera le voci).
+let manifest = null;
+export async function loadVoiceManifest() {
+  if (manifest) return manifest;
+  try {
+    const r = await fetch('/voice/voci.json', { cache: 'no-cache' });
+    manifest = r.ok ? await r.json() : { styles: { classico: 1 } };
+  } catch { manifest = { styles: { classico: 1 } }; }
+  return manifest;
 }
-if (typeof speechSynthesis !== 'undefined') speechSynthesis.onvoiceschanged = () => { chosenVoice = null; };
-
-function speakBrowser(text) {
-  return new Promise((resolve) => {
-    if (typeof speechSynthesis === 'undefined' || !text) return resolve();
-    const u = new SpeechSynthesisUtterance(text);
-    u.lang = 'it-IT'; u.rate = 0.86; u.pitch = 0.72; u.volume = 1;
-    const v = pickVoice(); if (v) u.voice = v;
-    let done = false;
-    const fin = () => { if (!done) { done = true; resolve(); } };
-    u.onend = fin; u.onerror = fin;
-    setTimeout(fin, 3000 + text.length * 110); // salvagente: alcuni browser non chiamano onend
-    speechSynthesis.speak(u);
-  });
-}
+export const recordedStyles = () => Object.keys(manifest?.styles || { classico: 1 });
+const styleToPlay = (style) => (recordedStyles().includes(style) ? style : recordedStyles()[0] || 'classico');
 
 function mp3File(key, variant, style) {
   const k = key.startsWith('step:') ? key.replace(/^step:(\w+):(\w+)$/, 'step_$1_$2') : key;
   return `/voice/${style}/${k}_${variant}.mp3`;
 }
 
-function playMp3(url) {
-  return new Promise((resolve, reject) => {
-    const a = new Audio(url);
-    a.volume = prefs.volume;
-    a.onended = resolve; a.onerror = reject;
-    a.play().catch(reject);
+// i file compressi restano in memoria (6 MB circa per stile); i decodificati solo gli ultimi
+const files = new Map();      // url -> Promise<ArrayBuffer>
+const decoded = new Map();    // url -> AudioBuffer (LRU)
+function getFile(url) {
+  if (!files.has(url)) {
+    const p = fetch(url).then((r) => { if (!r.ok) { const e = new Error(`HTTP ${r.status}`); e.status = r.status; throw e; } return r.arrayBuffer(); });
+    p.catch(() => files.delete(url));
+    files.set(url, p);
+  }
+  return files.get(url);
+}
+async function bufferFor(url) {
+  if (decoded.has(url)) { const b = decoded.get(url); decoded.delete(url); decoded.set(url, b); return b; }
+  const data = await getFile(url);
+  const buf = await new Promise((res, rej) => ctx.decodeAudioData(data.slice(0), res, rej));
+  decoded.set(url, buf);
+  while (decoded.size > 12) decoded.delete(decoded.keys().next().value);
+  return buf;
+}
+
+// precarica tutte le frasi di uno stile, poche alla volta, senza intralciare il gioco
+let preloading = null;
+export function preloadVoice(style = 'classico') {
+  const stl = styleToPlay(style);
+  if (preloading === stl) return;
+  preloading = stl;
+  const urls = allRecordableLines(stl).map((l) => `/voice/${l.file}`);
+  let i = 0;
+  const next = () => { if (preloading !== stl || i >= urls.length) return; getFile(urls[i++]).catch(() => {}).finally(next); };
+  for (let k = 0; k < 3; k++) next();
+}
+
+let voiceSrc = null;
+let voiceEl = null;
+function playBuffer(buf) {
+  return new Promise((resolve) => {
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    src.connect(voiceBus);
+    voiceSrc = src;
+    let done = false;
+    const fin = () => { if (done) return; done = true; if (voiceSrc === src) voiceSrc = null; resolve(); };
+    src.onended = fin;
+    setTimeout(fin, buf.duration * 1000 + 1500); // salvagente
+    src.start();
   });
+}
+// ripiego senza Web Audio sbloccato: un unico elemento audio riusato
+function playElement(url) {
+  return new Promise((resolve, reject) => {
+    voiceEl = voiceEl || new Audio();
+    voiceEl.src = url;
+    voiceEl.volume = prefs.volume;
+    voiceEl.onended = () => resolve();
+    voiceEl.onerror = () => reject(new Error('audio'));
+    voiceEl.play().catch(reject);
+  });
+}
+async function playUrl(url) {
+  if (isUnlocked()) return playBuffer(await bufferFor(url));
+  return playElement(url);
 }
 
 const HAS_NAMES = new Set(['alba_morti', 'alba_morto', 'sospettati', 'gufo_rogo', 'rogo']);
 
 // mentre il master parla, la videochiamata abbassa i microfoni (così nessuno ci parla sopra)
 export const speech = { active: false, onChange: null };
-function setSpeaking(a) { if (speech.active !== a) { speech.active = a; try { speech.onChange?.(a); } catch { /* */ } } }
+function setSpeaking(a) {
+  if (speech.active === a) return;
+  speech.active = a;
+  ducked = a; applyMix();
+  try { speech.onChange?.(a); } catch { /* */ }
+}
 
+let queue = Promise.resolve();
+let queueGen = 0;
 export function say(cueObj, style = 'classico') {
   if (!prefs.voice) return;
+  const gen = queueGen;
   queue = queue.then(async () => {
+    if (gen !== queueGen) return; // la coda è stata svuotata
+    // una frase arrivata in ritardo (telefono bloccato, rete lenta) non si legge più
+    if (cueObj.at != null && cueObj.clockOffset != null && Date.now() + cueObj.clockOffset - cueObj.at > 25000) return;
     setSpeaking(true);
     try { await speakCue(cueObj, style); } finally { setSpeaking(false); }
   }).catch(() => {});
 }
 
+export let lastVoiceError = null;
 async function speakCue(cueObj, style) {
   const { key, vars, variant } = cueObj;
-  {
-    if (prefs.voiceMode !== 'browser' && !missingStyles.has(style)) {
-      const k = HAS_NAMES.has(key) ? `${key}_g` : key;
-      const n = Math.max(1, variantsFor(k, style));
-      try { await playMp3(mp3File(k, variant % n, style)); return; } catch {
-        try { await playMp3(mp3File(k, 0, style)); return; } catch {
-          // nessun mp3 per questo stile: da ora in poi voce del telefono
-          if (key === 'notte' || key === 'benvenuto') missingStyles.add(style);
-        }
-      }
-    }
-    await speakBrowser(lineText(key, vars, variant, style));
+  const stl = styleToPlay(style);
+  const k = HAS_NAMES.has(key) ? `${key}_g` : key;
+  const n = Math.max(1, variantsFor(k, stl));
+  for (const v of [variant % n, 0]) {
+    try { await playUrl(mp3File(k, v, stl)); lastVoiceError = null; notify(); return; } catch (e) { lastVoiceError = e; }
   }
+  notify();
+  // ultima risorsa: la voce del telefono, solo se i file non si raggiungono (non se manca il tocco che sblocca l'audio)
+  if (lastVoiceError?.status !== 404 && lastVoiceError?.name !== 'NotAllowedError') await speakBrowser(lineText(key, vars, variant, style));
+}
+
+let chosenVoice = null;
+function pickVoice() {
+  if (chosenVoice) return chosenVoice;
+  const vs = (speechSynthesis.getVoices() || []).filter((v) => /^it/i.test(v.lang));
+  if (!vs.length) return null;
+  const pref = [/diego/i, /cosimo/i, /luca/i, /giorgio/i, /neural|natural|online/i, /google/i, /male|uomo/i];
+  for (const re of pref) { const v = vs.find((x) => re.test(x.name)); if (v) return (chosenVoice = v); }
+  return (chosenVoice = vs[0]);
+}
+if (typeof speechSynthesis !== 'undefined') speechSynthesis.onvoiceschanged = () => { chosenVoice = null; };
+function speakBrowser(text) {
+  return new Promise((resolve) => {
+    if (typeof speechSynthesis === 'undefined' || !text) return resolve();
+    const u = new SpeechSynthesisUtterance(text);
+    u.lang = 'it-IT'; u.rate = 0.88; u.pitch = 0.8; u.volume = 1;
+    const v = pickVoice(); if (v) u.voice = v;
+    let done = false;
+    const fin = () => { if (!done) { done = true; resolve(); } };
+    u.onend = fin; u.onerror = fin;
+    setTimeout(fin, 3000 + text.length * 110);
+    speechSynthesis.speak(u);
+  });
 }
 
 export function stopVoice() {
-  try { speechSynthesis.cancel(); } catch { /* */ }
+  queueGen++;
   queue = Promise.resolve();
+  try { voiceSrc?.stop(); } catch { /* */ }
+  voiceSrc = null;
+  try { voiceEl?.pause(); } catch { /* */ }
+  try { speechSynthesis.cancel(); } catch { /* */ }
+  setSpeaking(false);
 }
 
 export function testVoice(style = 'classico') {
+  stopVoice();
   say({ key: 'notte', vars: {}, variant: Math.floor(Math.random() * 3) }, style);
 }

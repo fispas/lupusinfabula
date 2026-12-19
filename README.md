@@ -3,16 +3,25 @@
 Web app per giocare a Lupus in Fabula al tavolo, da 6 a 30 giocatori (in fase di prova ne bastano 2), ognuno col proprio telefono.
 Nessuna registrazione: si crea una stanza, si condivide il link o il QR, ognuno scrive il proprio nome.
 
-- **Master virtuale** con voce (del telefono o preregistrata), oppure **master umano** che vede tutto e fa avanzare le fasi.
+- **Narratore con voce registrata** (ElevenLabs, "Narratore di Tabula"), oppure **master in persona**: un giocatore a scelta
+  racconta con la sua console (ruoli e giocatori, copione da leggere, scelte notturne in diretta, voti, programma della notte)
+  e manda avanti le fasi quando vuole.
 - Notte, alba, dibattito, doppia votazione (sospettati e rogo), eliminazioni e vittoria gestiti dal server.
 - Carte segrete in 3D: si girano col dito (lento o con uno swipe) e si richiudono da sole. Chi è morto resta all'oscuro.
 - **Videochiamata integrata** (opzionale) per giocare a distanza: vedi sotto.
 - **Notte anti-sbirciata** (opzionale): a ogni turno vibrano tutti i telefoni e tutti toccano un nome.
   Di default invece tocca il telefono solo chi è di turno.
-- **Schermo condiviso**: una TV o un PC aperto su `/CODICE/tv` mostra fasi, timer, morti e votazioni (mai i ruoli) e fa da voce del master.
+- **TV collegata con 4 cifre**: sulla TV si apre `/tv` (o "Usa come TV" nella pagina iniziale), compaiono 4 cifre,
+  le si scrive sul telefono in "Collega la TV" e la TV entra da sola nella stanza. Mostra QR per entrare, fasi, timer,
+  morti e votazioni (mai i ruoli) e fa da voce del narratore. Funziona anche aprendo direttamente `/CODICE/tv`.
+- **Inviti su WhatsApp** con un tocco (messaggio pronto con il link e anteprima illustrata), condivisione nativa e QR ingrandibile.
+- **Azione principale sempre a portata di pollice** (barra fissa in basso): "Ho visto la mia carta", "Conferma",
+  "Sono pronto a votare", "Ho finito di parlare", "Inizia la partita". Il voto parte con un solo tocco sul nome.
 - L'host può **mettere in pausa**, dare **un minuto in più**, **saltare le attese** di giorno e **far uscire** chi lascia il tavolo.
 - Chi cambia telefono rientra in partita con nome e **PIN** (lo trova sotto la propria carta).
 - **Classifica della serata** tra una partita e l'altra, guida **Come si gioca** e galleria delle carte.
+- **Alta risoluzione**: carte in tre misure (240, 720 e ~1500 px dagli originali) scelte dal browser in base allo schermo;
+  webcam fino al Full HD in simulcast. Carte, voce e font restano in cache dopo il primo caricamento.
 - Ambienti di notte e di giorno ed effetti speciali (ululato, campana, tamburo, fuoco) generati nel browser, disattivabili.
 - Mazzo composto in automatico in base ai giocatori, oppure su misura.
 
@@ -29,9 +38,13 @@ public/            sito statico servito da Cloudflare
   cards.js         carte e illustrazioni
   flipcard.js      carta 3D da girare col dito
   rtc.js           videochiamata (Cloudflare Realtime SFU)
-  carte/           carte (720x1080) e miniature in carte/mini
-  voice/           (opzionale) mp3 generati con scripts/genera-voce.mjs
-src/server/worker.js   Worker + Durable Object (una stanza = un oggetto, WebSocket, timer con alarm)
+  icons.js         icone
+  sw.js            cache di carte, voce e font
+  carte/           carte (720x1080), miniature in carte/mini e originali in carte/hd
+  img/             borgo di giorno e di notte, anteprima per WhatsApp (og.jpg)
+  voice/           mp3 del narratore (voice/voci.json elenca gli stili registrati)
+  vendor/          font, QR e morphdom (aggiorna la pagina a differenze: i tocchi non si perdono)
+src/server/worker.js   Worker + Durable Object (una stanza = un oggetto, WebSocket, timer con alarm; TvLink per abbinare la TV)
 scripts/genera-voce.mjs   genera gli mp3 del master con ElevenLabs o Azure
 test/              test delle regole, della gestione partita e centinaia di partite simulate
 ```
@@ -54,12 +67,17 @@ Per un dominio tuo: Cloudflare → Workers → lupusinfabula → Settings → Do
 
 In locale: `npm run dev` e apri `http://localhost:8787`. Test: `npm test`.
 
-## Voce preregistrata (opzionale)
+## Voce del narratore
 
-Quattro stili del master, scelti dall'host in lobby: **Classica**, **Black humor**, **Irriverente**, **Horror**
-(copioni in `public/engine/voice-styles.js`). Ogni stile sono 105 frasi (4.700-6.900 caratteri, circa 23.500 in tutto)
-e può avere una voce diversa. Gli mp3 vanno in `public/voice/<stile>/`; se uno stile non ha mp3, l'app usa la voce del telefono.
-Le indicazioni tra parentesi quadre (`[whispers]`, `[chuckles]`...) sono audio tag del modello Eleven v4.
+La voce registrata è lo stile **Classica** ("Narratore di Tabula", ElevenLabs): 107 frasi in `public/voice/classico/`.
+L'app propone solo gli stili elencati in `public/voice/voci.json`, che lo script aggiorna da solo quando genera uno stile
+completo. Gli altri copioni (**Black humor**, **Irriverente**, **Horror**, in `public/engine/voice-styles.js`) compaiono
+tra le voci della stanza appena vengono generati.
+
+La voce suona con Web Audio dal dispositivo che fa da narratore (la TV se c'è, altrimenti il master in persona o l'host):
+su iPhone si sente anche col tasto silenzioso. Le frasi vengono precaricate durante la lobby. Se il telefono non ha ancora
+ricevuto un tocco compare "Tocca qui per attivare la voce". La voce del telefono resta solo come ultima risorsa se i file
+non si raggiungono. Le indicazioni tra parentesi quadre (`[whispers]`, `[chuckles]`...) sono audio tag del modello Eleven v4.
 
 **Da GitHub, senza installare niente** (consigliato)
 1. Crea la chiave del servizio scelto (vedi sotto).
@@ -83,10 +101,10 @@ Voce sintetizzata con ElevenLabs o Azure AI Speech (se generata).
 
 ## Come si gioca
 
-1. Uno crea la stanza e fa scansionare il QR. Quel telefono è il **master audio**: mettetelo al centro del tavolo.
-   Si può cambiare dal menu Audio di qualunque telefono. Se aprite `/CODICE/tv` su una TV o un PC,
-   la voce esce da lì (basta toccare "attiva la voce" la prima volta).
-2. L'host sceglie modalità, tipo di master e tempi, poi avvia.
+1. Uno crea la stanza e invita gli altri con **WhatsApp**, il QR o "Condividi". Quel telefono fa la voce:
+   mettetelo al centro del tavolo, oppure collegate la TV (**Collega la TV** e le 4 cifre che compaiono su `/tv`).
+   Chi fa la voce si può cambiare dal menu Audio di qualunque telefono.
+2. L'host sceglie modalità, narratore (voce registrata o una persona, toccando il giocatore → "Fa il master") e tempi, poi avvia.
 3. Ognuno gira la propria carta col dito per guardarla. Sotto la carta c'è il PIN per rientrare da un altro telefono.
 4. Di notte il master chiama i personaggi uno alla volta: chi è chiamato apre gli occhi e sceglie sul telefono.
    Con la "notte anti-sbirciata" invece vibrano tutti i telefoni e tutti toccano un nome.
@@ -96,6 +114,10 @@ Voce sintetizzata con ElevenLabs o Azure AI Speech (se generata).
 6. L'host ha sempre a portata di mano Pausa, +1 min, Avanti (di giorno, col master virtuale) e, nel menu ⋯,
    l'uscita di un giocatore, la fine anticipata della partita e la chiusura della stanza.
    Se l'host resta scollegato per più di 30 secondi, chiunque può prendere il suo posto.
+7. Con il **master in persona** i passaggi del racconto (notte, chiamate dei personaggi, alba, rogo) aspettano il suo
+   "Avanti": il pulsante dice sempre cosa succede dopo ("Chiama: Veggente", "Fai sorgere il sole"…) e sopra c'è la frase
+   da leggere ad alta voce. Chi agisce di notte ha comunque il suo tempo massimo. Il master può anche mettere in pausa,
+   dare un minuto in più e far uscire un giocatore; se vuole, la voce registrata legge il copione al posto suo.
 
 ## Videochiamata (per giocare a distanza)
 
@@ -121,8 +143,12 @@ Si appoggia a **Cloudflare Realtime SFU** (i primi 1.000 GB al mese sono gratuit
    (il secret si vede solo alla creazione).
 2. **Workers & Pages** → `lupusinfabula` → **Settings** → **Variables and Secrets** → aggiungi due **Secret**:
    `REALTIME_APP_ID` e `REALTIME_APP_TOKEN` (quest'ultimo è l'App Secret).
-3. Nella stanza compare l'opzione "Videochiamata". Con tanti giocatori il video si alleggerisce da solo;
-   oltre 12-15 persone conviene una buona connessione.
+3. Nella stanza compare l'opzione "Videochiamata".
+
+Qualità: la fotocamera viene aperta alla massima risoluzione (fino a 1920x1080, 30 fps) e il video del giorno parte in
+**simulcast** su tre livelli (pieno, metà, un quarto). Ogni telefono chiede al SFU il livello giusto per ogni riquadro:
+pieno per chi è in primo piano o a tutto schermo, metà nella griglia, un quarto per i medaglioni della barra e per
+i riquadri nascosti. Così si vede in alta definizione chi conta, senza saturare la rete con tanti giocatori.
 
 ## Carte
 

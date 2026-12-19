@@ -16,6 +16,14 @@
 import { speech } from './audio.js';
 
 const ICE = [{ urls: 'stun:stun.cloudflare.com:3478' }];
+// video del giorno in simulcast: tre livelli dalla stessa fotocamera (piena, metà, un quarto).
+// Ogni telefono riceve il livello adatto alla dimensione del riquadro: alta definizione per chi è
+// in primo piano o a tutto schermo, leggero per i medaglioni della barra.
+const SIMULCAST = [
+  { rid: 'f', maxBitrate: 2500000, maxFramerate: 30 },
+  { rid: 'h', scaleResolutionDownBy: 2, maxBitrate: 700000, maxFramerate: 30 },
+  { rid: 'q', scaleResolutionDownBy: 4, maxBitrate: 180000, maxFramerate: 15 },
+];
 const SLOTS = ['da', 'dv', 'na', 'nv'];
 const MAX_RETRY = 6;
 const LONG_PRESS = 320;
@@ -312,9 +320,10 @@ export function createRtc({ request, toast, info, title }) {
     try {
       let stream;
       try {
+        // la fotocamera alla massima risoluzione che offre (fino al Full HD)
         stream = await navigator.mediaDevices.getUserMedia({
-          audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-          video: { facingMode: 'user', width: { ideal: 320 }, height: { ideal: 240 }, frameRate: { ideal: 15, max: 20 } },
+          audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
+          video: { facingMode: 'user', width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30, max: 30 } },
         });
       } catch {
         stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
@@ -335,19 +344,22 @@ export function createRtc({ request, toast, info, title }) {
       pc.onconnectionstatechange = () => {
         if (pc.connectionState === 'failed') { st.error = 'Connessione video persa'; stop(true); }
       };
-      const many = (st.v?.players?.length || 0) > 12;
       const out = [];
       for (const slot of SLOTS) {
         const t = st.tracks[slot];
         if (!t) continue;
         const init = { direction: 'sendonly' };
-        // con tanti giocatori si risparmia banda: video più leggero
-        if (t.kind === 'video') init.sendEncodings = [{ maxBitrate: many ? 90000 : 200000, maxFramerate: many ? 10 : 15, scaleResolutionDownBy: many ? 1.5 : 1 }];
-        const tr = pc.addTransceiver(t, init);
+        if (slot === 'dv') init.sendEncodings = SIMULCAST.map((e) => ({ ...e }));
+        else if (t.kind === 'video') init.sendEncodings = [{ maxBitrate: 1500000, maxFramerate: 30, scaleResolutionDownBy: 1.5 }]; // notte: pochi compagni, 720p
+        else init.sendEncodings = [{ maxBitrate: 48000 }];
+        let tr;
+        try { tr = pc.addTransceiver(t, init); } catch { delete init.sendEncodings; tr = pc.addTransceiver(t, init); }
         out.push({ slot, tr });
       }
       await pc.setLocalDescription(await pc.createOffer());
-      const r = await request('publish', { sdp: pc.localDescription.sdp, tracks: out.map(({ slot, tr }) => ({ slot, mid: tr.mid })) });
+      const sdp = pc.localDescription.sdp;
+      const simOk = (tr) => (tr.sender.getParameters?.().encodings || []).length > 1 && /a=simulcast:send/.test(sdp);
+      const r = await request('publish', { sdp, tracks: out.map(({ slot, tr }) => ({ slot, mid: tr.mid, sim: slot === 'dv' && simOk(tr) })) });
       if (r.error) throw new Error(r.error);
       await pc.setRemoteDescription(r.answer);
       await connected(pc);
@@ -397,10 +409,11 @@ export function createRtc({ request, toast, info, title }) {
   async function pull(pid, kind, ver) {
     if (st.phase !== 'live' || !st.pc) return;
     const peer = tileFor(pid);
-    const r = await request('pull', { target: pid, kind });
+    const rid = desiredRid(pid);
+    const r = await request('pull', { target: pid, kind, rid });
     const failed = r.error || (r.tracks || []).some((t) => t.error);
     if (r.error) { peer.retry++; return scheduleRetry(); }
-    for (const t of r.tracks || []) if (!t.error) st.mids.set(t.mid, { pid, kind, media: t.media });
+    for (const t of r.tracks || []) if (!t.error) st.mids.set(t.mid, { pid, kind, media: t.media, sim: !!t.sim, rid });
     if (r.renegotiate && r.offer) {
       await st.pc.setRemoteDescription(r.offer);
       const ans = await st.pc.createAnswer();
@@ -422,6 +435,28 @@ export function createRtc({ request, toast, info, title }) {
     clearTimeout(st.retryTimer);
     st.retryTimer = setTimeout(sync, 3000);
   }
+
+  // ---------- qualità ricevuta in base alla dimensione del riquadro ----------
+  // f = piena (fino a 1080p), h = metà, q = un quarto. Riquadri nascosti o app in secondo piano: q.
+  function desiredRid(pid) {
+    const t = st.peers.get(pid)?.tile;
+    if (document.hidden || root.hidden || !t || t.el.hidden || st.mode === 'strip') return 'q';
+    const px = t.el.clientHeight * (window.devicePixelRatio || 1);
+    return px > 430 ? 'f' : px > 210 ? 'h' : 'q';
+  }
+  let layerTimer = null;
+  function scheduleLayers() { clearTimeout(layerTimer); layerTimer = setTimeout(updateLayers, 350); }
+  function updateLayers() {
+    if (st.phase !== 'live') return;
+    const layers = [];
+    for (const [mid, m] of st.mids) {
+      if (m.media !== 'video' || !m.sim) continue;
+      const want = desiredRid(m.pid);
+      if (want !== m.rid) { m.rid = want; layers.push({ mid, rid: want }); }
+    }
+    if (layers.length) enqueue(() => request('layer', { layers }));
+  }
+  document.addEventListener('visibilitychange', scheduleLayers);
 
   // chiede le tracce che mancano (nuovi arrivati, chi è rientrato, compagni di turno di notte)
   function sync() {
@@ -502,7 +537,7 @@ export function createRtc({ request, toast, info, title }) {
     $tiles.style.setProperty('--cols', cols);
     $tiles.style.gridAutoRows = `${Math.max(56, Math.floor(th))}px`;
   }
-  if (typeof ResizeObserver !== 'undefined') new ResizeObserver(() => layout()).observe($tiles);
+  if (typeof ResizeObserver !== 'undefined') new ResizeObserver(() => { layout(); scheduleLayers(); }).observe($tiles);
 
   // ---------- disegno ----------
   function paint() {
@@ -590,6 +625,7 @@ export function createRtc({ request, toast, info, title }) {
       if (isMe) t2.el.querySelector('.rtc-off').hidden = st.mic && (nightGroup ? a.publishNight : a.publishDay);
     }
     layout();
+    scheduleLayers();
     // il proprio riquadro mostra la traccia giusta anche di notte
     const mine = st.peers.get(v.you)?.tile;
     if (mine && st.tracks.dv) {

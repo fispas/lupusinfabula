@@ -244,3 +244,127 @@ test('videochiamata: sessioni e nomi delle tracce non arrivano mai ai telefoni',
     tick(s, d);
   }
 });
+
+// ---------- master in persona ----------
+function humanSetup(n = 7, extra = {}) {
+  const s = makeGame(n, { settings: { master: 'umano', ...extra } });
+  return s;
+}
+
+test('master in persona: può farlo un giocatore scelto, l\'host gioca', () => {
+  const s = humanSetup(8);
+  const chosen = s.players[3].id;
+  ok(act(s, s.hostId, { type: 'settings', settings: { masterPid: chosen } }));
+  ok(act(s, s.hostId, { type: 'start' }));
+  assert.ok(s.players.find((p) => p.id === chosen).isMaster);
+  const host = s.players.find((p) => p.id === s.hostId);
+  assert.ok(!host.isMaster && host.role, 'l\'host riceve una carta');
+  assert.equal(s.players.filter((p) => p.role).length, 7);
+  const mv = viewFor(s, chosen);
+  assert.ok(mv.isMaster && mv.players.filter((p) => !p.isMaster).every((p) => p.role));
+  assert.ok(!viewFor(s, s.hostId).players.some((p) => p.role), 'l\'host non vede i ruoli');
+});
+
+test('master in persona: chi era scelto ed esce dalla stanza non resta master', () => {
+  const s = humanSetup(7);
+  const chosen = s.players[2].id;
+  ok(act(s, s.hostId, { type: 'settings', settings: { masterPid: chosen } }));
+  ok(act(s, s.hostId, { type: 'kick', target: chosen }));
+  assert.equal(s.settings.masterPid, null);
+  ok(act(s, s.hostId, { type: 'start' }));
+  assert.ok(s.players.find((p) => p.id === s.hostId).isMaster, 'torna l\'host');
+  assert.ok(act(s, s.hostId, { type: 'settings', settings: { masterPid: 'p999' } }).error, 'in partita le impostazioni non cambiano');
+});
+
+test('master in persona: i passaggi narrativi aspettano il suo "Avanti"', () => {
+  const s = humanSetup(7);
+  ok(act(s, s.hostId, { type: 'start' }));
+  const M = s.players.find((p) => p.isMaster).id;
+  const gamers = s.players.filter((p) => !p.isMaster);
+  assert.equal(s.phase.type, 'reveal');
+  assert.equal(s.phase.endsAt, null, 'nessun timer sulla carta');
+  for (const p of gamers) ok(act(s, p.id, { type: 'ready' }));
+  tick(s, s.now + 3600e3);
+  assert.equal(s.phase.type, 'reveal', 'tutti pronti, ma decide il master');
+  assert.ok(act(s, gamers[0].id, { type: 'avanti' }).error, 'un giocatore non va avanti');
+  ok(act(s, M, { type: 'avanti' }));
+  assert.equal(s.phase.type, 'night');
+  assert.equal(s.phase.stage, 'intro');
+  assert.equal(s.phase.endsAt, null);
+  const mv = viewFor(s, M);
+  assert.ok(mv.phase.masterSteps.length >= 1 && mv.phase.masterSteps.every((x) => x.label));
+  assert.ok(!('masterSteps' in viewFor(s, gamers[0].id).phase), 'i giocatori non vedono il programma');
+  // primo passo: lupi (veri), con il tempo massimo per scegliere
+  let guard = 0;
+  while (!(s.phase.stage === 'act' && s.phase.steps[s.phase.idx].key === 'lupi') && guard++ < 30) ok(act(s, M, { type: 'avanti' }));
+  const st = s.phase.steps[s.phase.idx];
+  assert.ok(st.real && s.phase.endsAt != null, 'chi agisce ha il suo timer');
+  const target = s.players.find((p) => !p.isMaster && !p.pack).id;
+  for (const id of st.actors) ok(act(s, id, { type: 'night', choice: { target } }));
+  assert.equal(s.phase.stage, 'act', 'hanno scelto: il passo resta aperto finché il master non lo chiude');
+  assert.ok(viewFor(s, M).phase.masterStep.done);
+  ok(act(s, M, { type: 'avanti' }));
+  assert.equal(s.phase.stage, 'gap');
+  assert.equal(s.phase.endsAt, null);
+  // fino all'alba, poi l'alba aspetta
+  guard = 0;
+  while (s.phase.type === 'night' && guard++ < 60) {
+    if (s.phase.stage === 'act' && s.phase.steps[s.phase.idx].real) tick(s, s.phase.endsAt);
+    else ok(act(s, M, { type: 'avanti' }));
+  }
+  assert.equal(s.phase.type, 'dawn');
+  assert.equal(s.phase.endsAt, null);
+  assert.ok(['day', 'end'].includes(viewFor(s, M).phase.next));
+});
+
+test('master in persona: pausa, +1 minuto e ritiri anche dal master', () => {
+  const s = humanSetup(8, {});
+  const chosen = s.players[4].id;
+  ok(act(s, s.hostId, { type: 'settings', settings: { masterPid: chosen } }));
+  ok(act(s, s.hostId, { type: 'start' }));
+  const other = s.players.find((p) => !p.isMaster && p.id !== s.hostId);
+  assert.ok(act(s, other.id, { type: 'pause' }).error);
+  ok(act(s, chosen, { type: 'pause' }));
+  ok(act(s, chosen, { type: 'resume' }));
+  ok(act(s, chosen, { type: 'extend' }));
+  assert.ok(s.phase.endsAt != null, '+1 minuto su una fase senza timer fa partire un minuto');
+  ok(act(s, chosen, { type: 'retire', target: other.id }));
+  assert.ok(!other.alive && other.retired);
+  assert.ok(act(s, chosen, { type: 'abort' }).error, 'terminare resta all\'host');
+});
+
+test('master in persona: partite intere senza blocchi e senza fughe di informazioni', () => {
+  for (let k = 0; k < 25; k++) {
+    let seed = 9000 + k;
+    const r = () => { seed = (seed * 1103515245 + 12345) >>> 0; return seed / 4294967296; };
+    const s = makeGame(6 + (k % 9), { seed: 500 + k, settings: { master: 'umano', masterVoice: k % 2 === 0 } });
+    ok(act(s, s.hostId, { type: 'start' }));
+    const M = s.players.find((p) => p.isMaster).id;
+    let it = 0;
+    while (s.phase.type !== 'end') {
+      for (const p of s.players) {
+        if (p.isMaster || r() < 0.2) continue;
+        const v = viewFor(s, p.id);
+        const ph = s.phase.type;
+        if (ph === 'reveal' || (ph === 'discussion' && p.alive)) act(s, p.id, { type: 'ready' });
+        else if (ph === 'defense' && v.phase.nominees?.includes(p.id)) act(s, p.id, { type: 'ready' });
+        else if ((ph === 'vote1' || ph === 'vote2') && v.phase.eligible?.includes(p.id)) {
+          const opts = ph === 'vote2' ? v.phase.nominees : v.players.filter((x) => x.alive && !x.isMaster && x.id !== p.id).map((x) => x.id);
+          act(s, p.id, { type: 'vote', target: opts[Math.floor(r() * opts.length)] });
+        } else if (v.phase.action) {
+          const a = v.phase.action;
+          if (a.kind === 'target') act(s, p.id, { type: 'night', choice: a.targets.length ? { target: a.targets[Math.floor(r() * a.targets.length)] } : { pass: true } });
+          else act(s, p.id, { type: 'night', choice: a.kind === 'ack' ? { ok: true } : a.kind === 'casa' ? { casa: 'romeo' } : a.kind === 'segreto' ? { segreto: false } : { op: 'nulla' } });
+        }
+        const json = JSON.stringify(v);
+        if (s.phase.type !== 'end') assert.ok(!v.players.some((x) => 'role' in x), 'ruoli visibili a un giocatore');
+        assert.ok(!json.includes('masterSteps') && !json.includes('masterVotes'), 'dati del master a un giocatore');
+      }
+      if (s.phase.type === 'end') break;
+      const d = nextDeadline(s);
+      if (d == null || r() < 0.3) act(s, M, { type: 'avanti' });
+      else tick(s, Math.max(s.now, d));
+      assert.ok(++it < 5000, 'partita infinita');
+    }
+  }
+});

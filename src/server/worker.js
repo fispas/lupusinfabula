@@ -25,6 +25,22 @@ export default {
     if (url.pathname === '/api/new' && req.method === 'POST') {
       return json({ code: randomCode() });
     }
+    // abbinamento della TV: la TV mostra 4 cifre, il telefono le scrive e la TV entra nella stanza
+    const tv = url.pathname.match(/^\/ws\/tv\/(\d{4})$/);
+    if (tv) {
+      if (req.headers.get('Upgrade') !== 'websocket') return new Response('WebSocket richiesto', { status: 426 });
+      return env.TVLINK.get(env.TVLINK.idFromName(tv[1])).fetch(req);
+    }
+    if (url.pathname === '/api/tvlink' && req.method === 'POST') {
+      let b = {};
+      try { b = await req.json(); } catch { /* */ }
+      const code = String(b.code || '').trim();
+      const room = String(b.room || '').trim().toUpperCase();
+      if (!/^\d{4}$/.test(code)) return json({ error: 'Il codice della TV ha 4 cifre' }, 400);
+      if (!/^[A-Z]{4}$/.test(room)) return json({ error: 'Stanza non valida' }, 400);
+      const r = await env.TVLINK.get(env.TVLINK.idFromName(code)).fetch('https://tv/link', { method: 'POST', body: JSON.stringify({ room }) });
+      return json(await r.json(), r.status);
+    }
     const m = url.pathname.match(/^\/ws\/([A-Z]{4})$/);
     if (m) {
       if (req.headers.get('Upgrade') !== 'websocket') return new Response('WebSocket richiesto', { status: 426 });
@@ -125,7 +141,7 @@ export class Room extends DurableObject {
     try {
       switch (m.op) {
         case 'publish': {
-          const tracks = (Array.isArray(m.tracks) ? m.tracks : []).filter((t) => RTC_SLOTS.includes(t.slot) && typeof t.mid === 'string');
+          const tracks = (Array.isArray(m.tracks) ? m.tracks : []).filter((t) => RTC_SLOTS.includes(t.slot) && typeof t.mid === 'string').slice(0, 4);
           if (!tracks.length || typeof m.sdp !== 'string') return reply({ error: 'Richiesta non valida' });
           const ses = await api('POST', '/sessions/new');
           const names = {};
@@ -136,7 +152,9 @@ export class Room extends DurableObject {
           });
           this.s.rtcs = this.s.rtcs || {};
           const ver = (this.s.rtcs[pid]?.ver || 0) + 1;
-          this.s.rtcs[pid] = { sid: ses.sessionId, names, ver };
+          // video in simulcast (tre livelli f/h/q): chi guarda sceglie quello adatto alla dimensione
+          const sim = tracks.filter((t) => t.sim === true && t.slot.endsWith('v')).map((t) => t.slot);
+          this.s.rtcs[pid] = { sid: ses.sessionId, names, ver, sim };
           reply({ ok: true, answer: r.sessionDescription });
           await this.commit(); // gli altri vedono il nuovo arrivato e chiedono le sue tracce
           return;
@@ -149,8 +167,12 @@ export class Room extends DurableObject {
           if (night && !rtcAccess(this.s, pid).nightPeers.includes(m.target)) return reply({ error: 'Non consentito' });
           const slots = (night ? ['na', 'nv'] : ['da', 'dv']).filter((sl) => tg.names[sl]);
           if (!slots.length) return reply({ ok: true, ver: tg.ver, tracks: [] });
+          const rid = ['f', 'h', 'q'].includes(m.rid) ? m.rid : 'h';
           const r = await api('POST', `/sessions/${me.sid}/tracks/new`, {
-            tracks: slots.map((sl) => ({ location: 'remote', sessionId: tg.sid, trackName: tg.names[sl] })),
+            tracks: slots.map((sl) => ({
+              location: 'remote', sessionId: tg.sid, trackName: tg.names[sl],
+              ...((tg.sim || []).includes(sl) ? { simulcast: { preferredRid: rid, priorityOrdering: 'asciibetical', ridNotAvailable: 'asciibetical' } } : {}),
+            })),
           });
           const slotOf = Object.fromEntries(slots.map((sl) => [tg.names[sl], sl]));
           return reply({
@@ -158,8 +180,16 @@ export class Room extends DurableObject {
             renegotiate: !!r.requiresImmediateRenegotiation,
             offer: r.sessionDescription || null,
             // al telefono arrivano solo mid e tipo, mai i nomi delle tracce o le sessioni degli altri
-            tracks: (r.tracks || []).map((t) => ({ mid: t.mid, media: (slotOf[t.trackName] || '').endsWith('a') ? 'audio' : 'video', error: t.errorCode || null })),
+            tracks: (r.tracks || []).map((t) => ({ mid: t.mid, media: (slotOf[t.trackName] || '').endsWith('a') ? 'audio' : 'video', sim: (tg.sim || []).includes(slotOf[t.trackName]), error: t.errorCode || null })),
           });
+        }
+        case 'layer': {
+          // cambia la qualità ricevuta di un video (la propria sessione, il proprio mid)
+          const me = this.s.rtcs?.[pid];
+          const items = (Array.isArray(m.layers) ? m.layers : []).filter((x) => typeof x?.mid === 'string' && ['f', 'h', 'q'].includes(x.rid)).slice(0, 40);
+          if (!me || !items.length) return reply({ ok: true });
+          await api('PUT', `/sessions/${me.sid}/tracks/update`, { tracks: items.map((x) => ({ mid: x.mid, simulcast: { preferredRid: x.rid } })) });
+          return reply({ ok: true });
         }
         case 'renegotiate': {
           const me = this.s.rtcs?.[pid];
@@ -255,5 +285,43 @@ export class Room extends DurableObject {
         }
       } catch { /* socket chiuso */ }
     }
+  }
+}
+
+// ---------- abbinamento della TV ----------
+// Un oggetto per codice di 4 cifre: tiene la connessione della TV in attesa e, quando un telefono
+// manda il codice, le dice in quale stanza entrare.
+export class TvLink extends DurableObject {
+  async fetch(req) {
+    if (req.headers.get('Upgrade') === 'websocket') {
+      // una sola TV per codice: se è occupato la TV ne sceglie un altro
+      if (this.ctx.getWebSockets().length) return new Response('Codice in uso', { status: 409 });
+      const pair = new WebSocketPair();
+      const [client, server] = Object.values(pair);
+      this.ctx.acceptWebSocket(server);
+      await this.ctx.storage.setAlarm(Date.now() + 45 * 60 * 1000);
+      return new Response(null, { status: 101, webSocket: client });
+    }
+    if (req.method === 'POST') {
+      let room = '';
+      try { room = String((await req.json()).room || ''); } catch { /* */ }
+      const tvs = this.ctx.getWebSockets();
+      if (!tvs.length) return json({ error: 'Nessuna TV con questo codice: controlla le 4 cifre sullo schermo' }, 404);
+      const msg = JSON.stringify({ t: 'go', room });
+      for (const ws of tvs) { try { ws.send(msg); } catch { /* */ } }
+      return json({ ok: true });
+    }
+    return new Response('Non trovato', { status: 404 });
+  }
+
+  async webSocketMessage(ws, msg) {
+    if (msg === 'ping') { try { ws.send('pong'); } catch { /* */ } }
+  }
+
+  async webSocketClose(ws) { try { ws.close(1000, 'chiuso'); } catch { /* */ } }
+
+  async alarm() {
+    // un codice dura 45 minuti: poi la TV si ricollega con un codice nuovo
+    for (const ws of this.ctx.getWebSockets()) { try { ws.close(4000, 'Codice scaduto'); } catch { /* */ } }
   }
 }

@@ -3,9 +3,28 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
-<meta name="theme-color" content="#EADBB8">
+<meta name="theme-color" content="#F1E3C4">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<meta name="description" content="Lupus in Fabula: il gioco dei lupi con master virtuale, ognuno col suo telefono.">
+<meta name="description" content="Lupus in Fabula: il gioco dei lupi con il narratore virtuale. Ognuno col suo telefono, si entra dal link: niente registrazione.">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Lupus in Fabula">
+<meta property="og:title" content="Lupus in Fabula · Entra nel villaggio">
+<meta property="og:description" content="Ti hanno invitato a una partita: apri il link, scrivi il tuo nome e prendi la tua carta. Il narratore guida la notte e il giorno.">
+<meta property="og:image" content="https://lupusinfabula.filispada.workers.dev/img/og.jpg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:locale" content="it_IT">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="modulepreload" href="/app.js">
+<link rel="modulepreload" href="/vendor/morphdom.mjs">
+<link rel="modulepreload" href="/engine/roles.js">
+<link rel="modulepreload" href="/engine/voice.js">
+<link rel="modulepreload" href="/engine/voice-styles.js">
+<link rel="modulepreload" href="/audio.js">
+<link rel="modulepreload" href="/cards.js">
+<link rel="modulepreload" href="/rtc.js">
+<link rel="modulepreload" href="/flipcard.js">
+<link rel="modulepreload" href="/icons.js">
 <title>Lupus in Fabula</title>
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="icon" href="/icon.svg" type="image/svg+xml">
@@ -14,6 +33,7 @@
 </head>
 <body>
 <div id="sky" aria-hidden="true"></div>
+<div id="land" aria-hidden="true"></div>
 <main id="app"></main>
 <div id="toast" role="status" aria-live="polite"></div>
 <script type="module" src="/app.js"></script>

@@ -172,4 +172,15 @@ for (const l of todo) {
 console.log(`Fatto: ${done} generati, ${skipped} già presenti, ${failed} errori.`);
 // uno stile a metà non si pubblica: meglio rilanciare quando i crediti bastano
 if (stopped || (failed && !done)) exit(1);
-console.log('Poi: npm run deploy, e nel menu Audio del telefono master scegli "Registrata".');
+// elenco degli stili registrati: l'app propone solo questi
+if (!failed) {
+  const { readFile } = await import('node:fs/promises');
+  const manPath = path.join(OUT, 'voci.json');
+  let man = { styles: {} };
+  try { man = JSON.parse(await readFile(manPath, 'utf8')); } catch { /* nuovo */ }
+  man.styles = man.styles || {};
+  man.styles[stile] = lines.length;
+  await writeFile(manPath, JSON.stringify(man, null, 2) + '\n');
+  console.log(`Stile "${stile}" aggiunto a voice/voci.json`);
+}
+console.log('Poi pubblica: lo stile compare da solo tra le voci della stanza.');

@@ -8,7 +8,9 @@ export const DEFAULT_SETTINGS = {
   mode: 'estesa',          // 'base' | 'estesa' | 'personalizzata'
   lupi: null,              // solo personalizzata
   specials: null,          // solo personalizzata: array di chiavi
-  master: 'virtuale',      // 'virtuale' | 'umano' (l'host fa il master e non gioca)
+  master: 'virtuale',      // 'virtuale' | 'umano' (una persona fa il master e non gioca)
+  masterPid: null,         // master umano: chi lo fa (null = l'host)
+  masterVoice: false,      // master umano: la voce registrata legge comunque il copione
   winRule: 'tutti',        // 'tutti' (regolamento) | 'parita'
   votePublic: true,        // voti palesi (lo Scrutatore può renderli segreti)
   voiceStyle: 'classico',  // stile del master: classico | blackhumor | irriverente | horror
@@ -47,6 +49,10 @@ const gamers = (s) => s.players.filter((p) => !p.isMaster);
 const alive = (s) => gamers(s).filter((p) => p.alive);
 const aliveRole = (s, r) => alive(s).filter((p) => p.role === r);
 const isMasterUmano = (s) => s.settings.master === 'umano';
+// con il master in persona i passaggi narrativi aspettano il suo "Avanti" (niente timer automatici)
+const narrative = (s, sec) => (isMasterUmano(s) ? null : s.now + sec * 1000);
+// chi può governare il ritmo della partita: l'host e, col master in persona, il master
+const canControl = (s, p) => s.hostId === p.id || (isMasterUmano(s) && p.isMaster);
 const names = (list) => {
   const n = list.map((p) => p.name);
   return n.length <= 1 ? n.join('') : `${n.slice(0, -1).join(', ')} e ${n[n.length - 1]}`;
@@ -169,12 +175,14 @@ export function act(s, pid, a, now = s.now) {
       if (!isHost || ph.type !== 'lobby') return { error: 'Solo l\'host, in lobby' };
       if (a.target === pid) return { error: 'Non puoi espellerti' };
       s.players = s.players.filter((x) => x.id !== a.target);
+      if (s.settings.masterPid === a.target) s.settings.masterPid = null;
       return { ok: true };
     }
     case 'leave': {
       if (ph.type !== 'lobby') return { error: 'Partita in corso' };
       s.players = s.players.filter((x) => x.id !== pid);
       if (s.hostId === pid) s.hostId = s.players[0]?.id || null;
+      if (s.settings.masterPid === pid) s.settings.masterPid = null;
       return { ok: true };
     }
     case 'host': {
@@ -218,7 +226,7 @@ export function act(s, pid, a, now = s.now) {
       return { ok: true };
     }
     case 'pause': {
-      if (!isHost) return { error: 'Solo l\'host può mettere in pausa' };
+      if (!canControl(s, p)) return { error: 'Solo l\'host o il master possono mettere in pausa' };
       if (['lobby', 'end', 'closed'].includes(ph.type)) return { error: 'Nessuna partita in corso' };
       if (s.paused) return { error: 'La partita è già in pausa' };
       s.paused = { at: s.now, left: ph.endsAt != null ? Math.max(0, ph.endsAt - s.now) : null };
@@ -226,7 +234,7 @@ export function act(s, pid, a, now = s.now) {
       return { ok: true };
     }
     case 'resume': {
-      if (!isHost) return { error: 'Solo l\'host' };
+      if (!canControl(s, p)) return { error: 'Solo l\'host o il master' };
       if (!s.paused) return { error: 'La partita non è in pausa' };
       const left = s.paused.left;
       s.paused = null;
@@ -235,16 +243,17 @@ export function act(s, pid, a, now = s.now) {
     }
     case 'extend': {
       // un minuto in più per dibattito, difesa, votazioni o per guardare la carta
-      if (!isHost) return { error: 'Solo l\'host' };
+      if (!canControl(s, p)) return { error: 'Solo l\'host o il master' };
       if (!['reveal', 'discussion', 'defense', 'vote1', 'vote2'].includes(ph.type)) return { error: 'Non ora' };
       const cap = 15 * 60 * 1000;
       if (s.paused) { if (s.paused.left != null) s.paused.left = Math.min(cap, s.paused.left + 60000); }
       else if (ph.endsAt != null) ph.endsAt = Math.min(s.now + cap, ph.endsAt + 60000);
+      else ph.endsAt = s.now + 60000; // fase senza timer (master in persona): parte un minuto
       return { ok: true };
     }
     case 'retire': {
-      // un giocatore se ne va: l'host lo toglie dal gioco (conta come morto)
-      if (!isHost) return { error: 'Solo l\'host' };
+      // un giocatore se ne va: l'host (o il master) lo toglie dal gioco (conta come morto)
+      if (!canControl(s, p)) return { error: 'Solo l\'host o il master' };
       if (['lobby', 'end', 'closed'].includes(ph.type)) return { error: 'Non ora' };
       const t = P(s, a.target);
       if (!t || t.isMaster || !t.alive) return { error: 'Giocatore non valido' };
@@ -264,7 +273,7 @@ export function act(s, pid, a, now = s.now) {
       // master umano: sempre. Master virtuale: l'host può saltare le attese di giorno
       if (s.paused) return { error: 'Partita in pausa' };
       if (['lobby', 'end', 'closed'].includes(ph.type)) return { error: 'Niente da saltare' };
-      const human = isMasterUmano(s) && p.isMaster;
+      const human = isMasterUmano(s) && p.isMaster && s.game;
       const hostSkip = !isMasterUmano(s) && isHost && ['reveal', 'dawn', 'discussion', 'defense', 'execution'].includes(ph.type);
       if (!human && !hostSkip) return { error: 'Non consentito' };
       ph.endsAt = s.now;
@@ -280,6 +289,8 @@ function applySettings(s, inc) {
   const st = s.settings;
   if (['base', 'estesa', 'personalizzata'].includes(inc.mode)) st.mode = inc.mode;
   if (['virtuale', 'umano'].includes(inc.master)) st.master = inc.master;
+  if (inc.masterPid === null || (typeof inc.masterPid === 'string' && P(s, inc.masterPid))) st.masterPid = inc.masterPid;
+  if (typeof inc.masterVoice === 'boolean') st.masterVoice = inc.masterVoice;
   if (['tutti', 'parita'].includes(inc.winRule)) st.winRule = inc.winRule;
   if (typeof inc.votePublic === 'boolean') st.votePublic = inc.votePublic;
   if (typeof inc.antiPeek === 'boolean') st.antiPeek = inc.antiPeek;
@@ -301,8 +312,9 @@ export function previewDeck(s) {
 }
 
 function start(s) {
-  // master umano: l'host non gioca
-  for (const p of s.players) p.isMaster = isMasterUmano(s) && p.id === s.hostId;
+  // master in persona: chi è stato scelto (o l'host) racconta e non gioca
+  const masterId = P(s, s.settings.masterPid) ? s.settings.masterPid : s.hostId;
+  for (const p of s.players) p.isMaster = isMasterUmano(s) && p.id === masterId;
   const ps = gamers(s);
   if (ps.length < MIN_PLAYERS) return { error: `Servono almeno ${MIN_PLAYERS} giocatori` };
   if (ps.length > MAX_PLAYERS) return { error: `Massimo ${MAX_PLAYERS} giocatori` };
@@ -321,7 +333,7 @@ function start(s) {
     today: null, result: null, nightData: null, demonWin: null,
   };
   for (const p of ps) log(s, `${p.name}: ${ROLES[p.role].name}`);
-  s.phase = { type: 'reveal', endsAt: s.now + s.settings.revealSec * 1000, ready: {} };
+  s.phase = { type: 'reveal', endsAt: narrative(s, s.settings.revealSec), ready: {} };
   cue(s, 'benvenuto');
   return { ok: true };
 }
@@ -342,7 +354,7 @@ function actReady(s, p) {
   if (ph.type === 'reveal') {
     if (p.isMaster) return { error: 'Il master non gioca' };
     ph.ready[p.id] = true;
-    if (alive(s).every((x) => ph.ready[x.id])) ph.endsAt = s.now;
+    if (alive(s).every((x) => ph.ready[x.id]) && !isMasterUmano(s)) ph.endsAt = s.now;
   } else if (ph.type === 'discussion') {
     if (!p.alive || p.isMaster) return { error: 'Non puoi' };
     ph.ready[p.id] = !ph.ready[p.id];
@@ -406,7 +418,7 @@ function startNight(s) {
     choices: {}, voided: [],
   };
   const keys = STEP_ORDER.filter((k) => stepEnabled(s, k));
-  s.phase = { type: 'night', steps: keys.map((key) => ({ key, actors: [], real: false, choices: {} })), idx: -1, stage: 'intro', endsAt: s.now + T.intro * 1000 };
+  s.phase = { type: 'night', steps: keys.map((key) => ({ key, actors: [], real: false, choices: {} })), idx: -1, stage: 'intro', endsAt: narrative(s, T.intro) };
   cue(s, 'notte');
 }
 
@@ -417,7 +429,8 @@ function beginStep(s) {
   st.actors = actors.map((p) => p.id);
   st.real = actors.length > 0;
   ph.stage = 'act';
-  ph.endsAt = s.now + (st.real ? s.settings.nightActSec * 1000 : rint(s, T.fakeMin, T.fakeMax) * 1000);
+  if (st.real) ph.endsAt = s.now + s.settings.nightActSec * 1000;
+  else { const fake = rint(s, T.fakeMin, T.fakeMax); ph.endsAt = narrative(s, fake); }
   cue(s, `step:${st.key}:apri`);
 }
 
@@ -426,7 +439,7 @@ function endStep(s) {
   const st = ph.steps[ph.idx];
   finalizeStep(s, st);
   ph.stage = 'gap';
-  ph.endsAt = s.now + T.gap * 1000;
+  ph.endsAt = narrative(s, T.gap);
   cue(s, `step:${st.key}:chiudi`);
 }
 
@@ -491,8 +504,14 @@ function actNight(s, p, choice) {
   const done = st.key === 'lupi'
     ? st.actors.every((id) => st.choices[id]) && agreed(st)
     : st.actors.every((id) => st.choices[id]);
-  if (done) { ph.endsAt = s.now; tick(s, s.now); }
+  // col master in persona il passo si chiude quando lo decide lui ("chiudete gli occhi")
+  if (done && !isMasterUmano(s)) { ph.endsAt = s.now; tick(s, s.now); }
   return { ok: true };
+}
+
+function stepDone(st) {
+  if (!st.real) return false;
+  return st.key === 'lupi' ? st.actors.every((id) => st.choices[id]) && agreed(st) : st.actors.every((id) => st.choices[id]);
 }
 
 // i lupi chiudono quando hanno scelto tutti la stessa vittima (o tutti passano)
@@ -728,7 +747,7 @@ function dawn(s) {
   const result = checkWin(s);
   const unknown = died.filter((p) => p.deathCause === 'prostituta_lupo').map((p) => p.id);
   if (unknown.length) cue(s, 'cause_ignote');
-  s.phase = { type: 'dawn', endsAt: s.now + T.dawn * 1000, died: died.map((p) => p.id), unknown, next: result ? 'end' : 'day' };
+  s.phase = { type: 'dawn', endsAt: narrative(s, T.dawn), died: died.map((p) => p.id), unknown, next: result ? 'end' : 'day' };
   if (result) g.result = result;
 }
 
@@ -788,7 +807,7 @@ function retirePlayer(s, t) {
   }
   switch (ph.type) {
     case 'reveal':
-      if (alive(s).every((x) => ph.ready[x.id])) finishNow(s);
+      if (alive(s).every((x) => ph.ready[x.id]) && !isMasterUmano(s)) finishNow(s);
       break;
     case 'night': {
       if (ph.stage !== 'act') break;
@@ -797,7 +816,7 @@ function retirePlayer(s, t) {
       st.actors = st.actors.filter((id) => id !== t.id);
       delete st.choices[t.id];
       const done = st.key === 'lupi' ? st.actors.every((id) => st.choices[id]) && agreed(st) : st.actors.every((id) => st.choices[id]);
-      if (done) finishNow(s);
+      if (done && !isMasterUmano(s)) finishNow(s);
       break;
     }
     case 'discussion': {
@@ -922,7 +941,7 @@ function finishVote2(s) {
   const result = checkWin(s);
   if (result) g.result = result;
   s.phase = {
-    type: 'execution', endsAt: s.now + T.execution * 1000, eliminated: elim.id, tie: top.length > 1,
+    type: 'execution', endsAt: narrative(s, T.execution), eliminated: elim.id, tie: top.length > 1,
     vote2: { votes: ph.votes, tally: t, secret: ph.secret }, nominees: ph.nominees, next: result ? 'end' : 'night',
   };
   cue(s, 'rogo', { nome: elim.name });
@@ -1075,6 +1094,7 @@ export function viewFor(s, pid) {
     case 'reveal':
       P2.readyCount = Object.keys(ph.ready).length; P2.total = gamers(s).length;
       P2.iAmReady = !!ph.ready[pid];
+      if (master) P2.readyIds = Object.keys(ph.ready);
       break;
     case 'night': {
       P2.stage = ph.stage;
@@ -1087,17 +1107,26 @@ export function viewFor(s, pid) {
       // (ruoli morti o assenti) non deve trapelare
       if (ph.stage === 'act' && !iAct && !master) P2.endsAt = null;
       P2.hideLeft = ph.stage === 'act' && !iAct && !master;
-      if (master && st) P2.masterStep = { key: st.key, real: st.real, actors: st.actors, choices: st.choices };
+      if (master && st) P2.masterStep = { key: st.key, real: st.real, actors: st.actors, choices: st.choices, done: stepDone(st) };
+      if (master) {
+        // il programma della notte: chi si sveglerà (i passi futuri con i vivi di adesso)
+        P2.masterSteps = ph.steps.map((x, i) => {
+          const actors = i <= ph.idx ? x.actors : stepActors(s, x.key).map((p) => p.id);
+          return { key: x.key, label: STEP_LABEL[x.key], actors, real: i <= ph.idx ? x.real : actors.length > 0 };
+        });
+      }
       break;
     }
     case 'dawn':
       P2.died = ph.died;
       P2.unknown = ph.unknown || [];
+      if (master) P2.next = ph.next;
       break;
     case 'discussion':
       P2.readyCount = alive(s).filter((p) => ph.ready[p.id]).length; P2.aliveCount = alive(s).length;
       P2.iAmReady = !!ph.ready[pid];
       P2.censured = g.today?.censured || null;
+      if (master) P2.readyIds = alive(s).filter((p) => ph.ready[p.id]).map((p) => p.id);
       break;
     case 'vote1': case 'vote2':
       P2.eligible = ph.eligible; P2.votedCount = Object.keys(ph.votes).length;
@@ -1109,9 +1138,11 @@ export function viewFor(s, pid) {
     case 'defense':
       P2.nominees = ph.nominees; P2.vote1 = pubVotes(ph.vote1); P2.owlNote = ph.owlNote;
       P2.iAmReady = !!ph.ready[pid];
+      if (master) { P2.readyIds = Object.keys(ph.ready); P2.vote1 = { tally: ph.vote1.tally, votes: ph.vote1.votes, secret: ph.vote1.secret }; }
       break;
     case 'execution':
       P2.eliminated = ph.eliminated; P2.tie = ph.tie; P2.nominees = ph.nominees; P2.vote2 = pubVotes(ph.vote2);
+      if (master) { P2.next = ph.next; P2.vote2 = { tally: ph.vote2.tally, votes: ph.vote2.votes, secret: ph.vote2.secret }; }
       break;
     case 'end':
       P2.result = ph.result;
