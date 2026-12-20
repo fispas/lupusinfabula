@@ -13,7 +13,7 @@
 // Nella finestra e a tutto schermo: tocca una webcam per metterla in primo piano,
 // tienila premuta e trascinala per cambiarle posto; − e + cambiano le colonne.
 
-import { speech } from './audio.js';
+import { speech, setCapture } from './audio.js';
 
 const ICE = [{ urls: 'stun:stun.cloudflare.com:3478' }];
 // video del giorno in simulcast: tre livelli dalla stessa fotocamera (piena, metà, un quarto).
@@ -317,16 +317,25 @@ export function createRtc({ request, toast, info, title }) {
       return;
     }
     st.phase = 'starting'; st.error = null; paint();
+    // iPhone: prima di aprire il microfono la sessione audio passa a "play-and-record"
+    setCapture(true);
     try {
+      const AUDIO = { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 };
+      // la fotocamera alla massima risoluzione che offre (fino al Full HD)
+      const VIDEO = { facingMode: 'user', width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30, max: 30 } };
+      const gum = async (c) => {
+        try { return await navigator.mediaDevices.getUserMedia(c); } catch (e) {
+          // se la sessione audio blocca ancora il microfono, si lascia scegliere al sistema e si riprova
+          if (/audiosession/i.test(e?.message || '') && navigator.audioSession) { navigator.audioSession.type = 'auto'; return navigator.mediaDevices.getUserMedia(c); }
+          throw e;
+        }
+      };
       let stream;
       try {
-        // la fotocamera alla massima risoluzione che offre (fino al Full HD)
-        stream = await navigator.mediaDevices.getUserMedia({
-          audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
-          video: { facingMode: 'user', width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30, max: 30 } },
-        });
-      } catch {
-        stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+        stream = await gum({ audio: AUDIO, video: VIDEO });
+      } catch (e) {
+        if (e?.name === 'NotAllowedError') throw e;
+        stream = await gum({ audio: AUDIO });
         toast('Fotocamera non disponibile: entri solo con il microfono');
       }
       st.stream = stream;
@@ -368,7 +377,11 @@ export function createRtc({ request, toast, info, title }) {
       sync();
       paint();
     } catch (e) {
-      st.error = e?.name === 'NotAllowedError' ? 'Permesso negato per microfono o fotocamera' : (e?.message || 'Impossibile avviare la videochiamata');
+      st.error = {
+        NotAllowedError: 'Permesso negato per microfono o fotocamera: consentili nelle impostazioni del browser',
+        NotFoundError: 'Nessun microfono o fotocamera trovati',
+        NotReadableError: 'Microfono o fotocamera già in uso da un\'altra app',
+      }[e?.name] || (/audiosession/i.test(e?.message || '') ? 'Il telefono non ha liberato il microfono: chiudi le altre app audio e riprova' : e?.message || 'Impossibile avviare la videochiamata');
       toast(st.error);
       stop(true);
     }
@@ -389,6 +402,7 @@ export function createRtc({ request, toast, info, title }) {
   }
 
   function stop(keepError = false) {
+    setCapture(false);
     try { st.pc?.close(); } catch { /* */ }
     st.pc = null;
     for (const t of Object.values(st.tracks)) t?.stop();

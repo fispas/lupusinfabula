@@ -35,10 +35,22 @@ function silentWav() {
   return URL.createObjectURL(new Blob([b], { type: 'audio/wav' }));
 }
 
+// Sessione audio di iPhone (Safari 17+): "playback" fa sentire la voce anche col tasto silenzioso,
+// ma non permette di usare il microfono. Durante la videochiamata serve "play-and-record".
+let capturing = false;
+let wantPlayback = false;
+function sessionType(t) {
+  try { if (navigator.audioSession && navigator.audioSession.type !== t) navigator.audioSession.type = t; } catch { /* */ }
+}
+export function setCapture(on) {
+  capturing = !!on;
+  sessionType(on ? 'play-and-record' : wantPlayback ? 'playback' : 'auto');
+}
+
 // va chiamata dentro un tocco: crea e sblocca il contesto audio (iOS e Chrome lo richiedono)
 export function unlock({ session = false } = {}) {
-  // sessione "playback": la voce si sente anche col tasto silenzioso dell'iPhone (solo per chi fa la voce)
-  if (session) { try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch { /* */ } }
+  // solo per chi fa la voce; mai mentre il microfono è aperto per la videochiamata
+  if (session) { wantPlayback = true; if (!capturing) sessionType('playback'); }
   if (!ctx) {
     const AC = window.AudioContext || window.webkitAudioContext;
     if (!AC) return false;
